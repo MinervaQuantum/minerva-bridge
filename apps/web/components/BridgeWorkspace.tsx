@@ -68,7 +68,7 @@ function Sidebar({ active }: { active: Section }) {
         <div className="brand-mark">Q</div>
         <div>
           <strong>Minerva Bridge</strong>
-          <div className="muted">Sepolia MRV / native MRV</div>
+          <div className="muted">Remote-chain MRV / native MRV</div>
         </div>
       </div>
       <nav className="nav">
@@ -99,8 +99,8 @@ function BridgeView() {
         <h2>Bridge MRV</h2>
         <form className="form">
           <div className="segmented">
-            <button type="button">Sepolia MRV to native MRV</button>
-            <button type="button">Native MRV to Sepolia MRV</button>
+            <button type="button">Remote MRV to native MRV</button>
+            <button type="button">Native MRV to remote MRV</button>
           </div>
           <div className="field">
             <label htmlFor="amount">Amount</label>
@@ -116,7 +116,7 @@ function BridgeView() {
           </div>
           <div className="row">
             <span className="muted">Estimated finality</span>
-            <strong>{defaultBridgeConfig.confirmationsSepolia} Sepolia / {defaultBridgeConfig.confirmationsMinerva} Minerva confirmations</strong>
+            <strong>{defaultBridgeConfig.confirmationsSepolia} Sepolia confirmations, the finalized tag on Robinhood Chain, {defaultBridgeConfig.confirmationsMinerva} Minerva confirmations</strong>
           </div>
           <div className="row">
             <span className="muted">Estimated receive</span>
@@ -130,9 +130,9 @@ function BridgeView() {
       </section>
       <section className="card">
         <h2>Liquidity-Backed Route</h2>
-        <p className="muted">Minerva uses real Sepolia MRV liquidity supplied by MRV holders; there is no wrapped MRV token.</p>
+        <p className="muted">Minerva uses real ERC-20 MRV liquidity supplied by MRV holders on each remote chain (Robinhood Chain, Sepolia); there is no wrapped MRV token.</p>
         <div className="timeline">
-          <div className="row"><span>Sepolia MRV available</span><strong>2,500,000 MRV</strong></div>
+          <div className="row"><span>Remote MRV available</span><strong>2,500,000 MRV</strong></div>
           <div className="row"><span>Reserved for messages</span><strong>100,000 MRV</strong></div>
           <div className="row"><span>Current utilization</span><strong>{utilizationBps / 100}%</strong></div>
           <div className="row"><span className="risk">Insufficient liquidity</span><strong>Release waits; after the deadline it expires and guardians attest a cancellation before any refund</strong></div>
@@ -286,7 +286,7 @@ function AdminView() {
       <section className="card">
         <h2>Production Gate</h2>
         <p className="danger">Production bridge admin must not be secured by a single EOA.</p>
-        <p className="muted">Minerva-side authority should land on a Minerva PQ account/control address; Sepolia roles can start multisig/timelock and migrate toward PQ-ready governance.</p>
+        <p className="muted">Minerva-side authority should land on a Minerva PQ account/control address; remote-chain roles (Robinhood Chain, Sepolia) can start multisig/timelock and migrate toward PQ-ready governance.</p>
       </section>
     </div>
   );
@@ -309,13 +309,13 @@ export function BridgeWorkspace({ active = "bridge" }: { active?: Section }) {
         <div className="topbar">
           <div>
             <p className="eyebrow">No wMRV / real liquidity</p>
-            <h1>Sepolia MRV and native MRV bridge flow.</h1>
-            <p className="muted">Lock native MRV on Minerva or deposit real Sepolia MRV; relayers wait finality before executing the destination release.</p>
+            <h1>Remote-chain MRV and native MRV bridge flow.</h1>
+            <p className="muted">Lock native MRV on Minerva or deposit real ERC-20 MRV on Robinhood Chain or Sepolia; relayers wait for finality (the finalized tag on Orbit chains) before executing the destination release.</p>
           </div>
           <a className="button" href="/status"><LockKeyhole size={18} />PQ admin roadmap</a>
         </div>
         <div className="grid">
-          <Stat label="Sepolia MRV available" value="2.5M" />
+          <Stat label="Remote MRV available" value="2.5M" />
           <Stat label="Reserved liquidity" value="100K" />
           <Stat label="Current fee" value={`${feeBpsForUtilization(utilizationBps) / 100}%`} />
           <Stat label="Minerva finality" value={`${defaultBridgeConfig.confirmationsMinerva} blocks`} tone="risk" />

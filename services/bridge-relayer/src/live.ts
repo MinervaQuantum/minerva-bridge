@@ -1,7 +1,12 @@
 import {
+  defaultRemoteChain,
+  finalizedBlockFor,
   getBridgeConfigFromEnv,
+  isMinervaOutbound,
+  remoteChainById,
   type BridgeConfig,
   type HexAddress,
+  type RemoteChainConfig,
 } from "@minerva-bridge/bridge-config";
 import { createPublicClient, http, parseAbi, type PublicClient } from "viem";
 import {
@@ -14,10 +19,10 @@ import {
   type RelayerStore,
 } from "./index.js";
 import {
+  depositEventFor,
   observedMinervaLockEvent,
-  observedSepoliaDepositEvent,
+  observedRemoteDepositEvent,
   minervaNativeLockedEvent,
-  sepoliaDepositEvent,
   type BridgeEventArgs,
 } from "./events.js";
 import {
@@ -34,12 +39,14 @@ const liquidityVaultAbi = parseAbi([
 
 const nativeVaultAbi = parseAbi([
   "function availableNativeLiquidity() view returns (uint256)",
-  "function releaseNativeMRV((uint256 sourceChainId,uint256 destinationChainId,address sourceAsset,address destinationAsset,address sender,address recipient,uint256 amount,uint256 fee,uint256 nonce,uint256 deadline,bytes32 sourceTxHash) message,bytes[] guardianAttestations) returns (bytes32)",
 ]);
 
+/** One public client per chain the relayer watches. `remotes` is keyed by chain id. */
 export interface BridgeClients {
-  sepolia: PublicClient;
   minerva: PublicClient;
+  remotes: Map<number, PublicClient>;
+  /** @deprecated The default remote chain's client; prefer `remoteClient(clients, chainId)`. */
+  sepolia: PublicClient;
 }
 
 export interface ScanSummary {
@@ -51,14 +58,43 @@ export interface ScanSummary {
   observed: number;
 }
 
+/** Head information the finality rules need: the latest block and, where the chain provides one, the finalized block. */
+export interface ChainHead {
+  latestBlock: number;
+  finalizedTagBlock?: number;
+}
+
 export function createBridgeClients(config: BridgeConfig = getBridgeConfigFromEnv()): BridgeClients {
+  const remotes = new Map<number, PublicClient>();
+  for (const remote of config.remoteChains) {
+    if (!remote.rpcUrl) throw new Error(`remote chain ${remote.key} has no RPC URL; set ${remote.key === "sepolia" ? "SEPOLIA_RPC_URL" : `BRIDGE_${remote.key.toUpperCase().replace(/-/g, "_")}_RPC_URL`}`);
+    remotes.set(remote.chainId, createPublicClient({ transport: http(remote.rpcUrl) }));
+  }
+  const primary = remotes.get(defaultRemoteChain(config).chainId);
+  if (!primary) throw new Error("no remote chains configured");
   return {
-    sepolia: createPublicClient({ transport: http(config.sepoliaRpcUrl) }),
     minerva: createPublicClient({ transport: http(config.minervaRpcUrl) }),
+    remotes,
+    sepolia: primary,
   };
 }
 
-function toBridgeEventArgs(args: Record<string, unknown>, recipientKey: "ethereumRecipient" | "minervaRecipient"): BridgeEventArgs {
+export function remoteClient(clients: BridgeClients, chainId: number | bigint): PublicClient {
+  const client = clients.remotes.get(Number(chainId));
+  if (!client) throw new Error(`no RPC client for remote chain ${chainId}`);
+  return client;
+}
+
+/** Reads the head of a remote chain according to its finality rule. */
+export async function readRemoteHead(client: PublicClient, remote: RemoteChainConfig): Promise<ChainHead> {
+  const latestBlock = Number(await client.getBlockNumber());
+  if (remote.finality.kind !== "finalized-tag") return { latestBlock };
+  // Arbitrum Nitro reports the finalized tag once the batch is posted and its parent block is final.
+  const finalized = await client.getBlock({ blockTag: "finalized" });
+  return { latestBlock, finalizedTagBlock: Number(finalized.number) };
+}
+
+function toBridgeEventArgs(args: Record<string, unknown>, recipientKey: "remoteRecipient" | "minervaRecipient"): BridgeEventArgs {
   return {
     messageHash: args.messageHash as `0x${string}`,
     nonce: args.nonce as bigint,
@@ -95,95 +131,101 @@ async function scanRange(params: {
   config: BridgeConfig;
   chainId: number;
   address: HexAddress;
-  eventName: "NativeMRVLocked" | "SepoliaMRVBridgeDeposit";
+  source: { kind: "minerva" } | { kind: "remote"; remote: RemoteChainConfig };
   fromBlock: number;
   toBlock: number;
+  maxRange: number;
 }): Promise<ScanSummary> {
-  if (params.toBlock < params.fromBlock) {
-    return {
-      chainId: params.chainId,
-      address: params.address,
-      eventName: params.eventName,
-      fromBlock: params.fromBlock,
-      toBlock: params.toBlock,
-      observed: 0,
-    };
-  }
-
-  const isMinervaLock = params.eventName === "NativeMRVLocked";
-  const logs = await params.client.getLogs({
-    address: params.address,
-    event: isMinervaLock ? minervaNativeLockedEvent : sepoliaDepositEvent,
-    fromBlock: BigInt(params.fromBlock),
-    toBlock: BigInt(params.toBlock),
-  });
-
-  for (const log of logs) {
-    const position = requireLogPosition(log);
-    const args = toBridgeEventArgs(
-      log.args as Record<string, unknown>,
-      isMinervaLock ? "ethereumRecipient" : "minervaRecipient",
-    );
-    const event = isMinervaLock
-      ? observedMinervaLockEvent({ args, config: params.config, ...position })
-      : observedSepoliaDepositEvent({ args, config: params.config, ...position });
-    observeBridgeEvent(params.store, event);
-  }
-
-  updateScannerCursor(params.store, params.chainId, params.address, params.eventName, params.toBlock);
-  return {
+  const eventName = params.source.kind === "minerva" ? "NativeMRVLocked" : params.source.remote.depositEvent;
+  const summary: ScanSummary = {
     chainId: params.chainId,
     address: params.address,
-    eventName: params.eventName,
+    eventName,
     fromBlock: params.fromBlock,
     toBlock: params.toBlock,
-    observed: logs.length,
+    observed: 0,
   };
+  if (params.toBlock < params.fromBlock) return summary;
+
+  // Public RPCs cap eth_getLogs spans (Orbit chains produce several blocks per second), so
+  // scan in chunks and advance the cursor after each one.
+  for (let from = params.fromBlock; from <= params.toBlock; from += params.maxRange) {
+    const to = Math.min(params.toBlock, from + params.maxRange - 1);
+    const logs =
+      params.source.kind === "minerva"
+        ? await params.client.getLogs({ address: params.address, event: minervaNativeLockedEvent, fromBlock: BigInt(from), toBlock: BigInt(to) })
+        : await params.client.getLogs({ address: params.address, event: depositEventFor(params.source.remote), fromBlock: BigInt(from), toBlock: BigInt(to) });
+
+    for (const log of logs) {
+      const position = requireLogPosition(log);
+      const args = toBridgeEventArgs(log.args as Record<string, unknown>, params.source.kind === "minerva" ? "remoteRecipient" : "minervaRecipient");
+      const event =
+        params.source.kind === "minerva"
+          ? observedMinervaLockEvent({ args, config: params.config, ...position })
+          : observedRemoteDepositEvent({ args, config: params.config, ...position });
+      observeBridgeEvent(params.store, event);
+    }
+    summary.observed += logs.length;
+    updateScannerCursor(params.store, params.chainId, params.address, eventName, to);
+  }
+  return summary;
 }
+
+const MINERVA_MAX_LOG_RANGE = 2_000;
 
 export async function scanBridgeEvents(
   store: RelayerStore,
   clients: BridgeClients = createBridgeClients(),
   config: BridgeConfig = getBridgeConfigFromEnv(),
 ): Promise<ScanSummary[]> {
-  const [minervaHeadRaw, sepoliaHeadRaw] = await Promise.all([
-    clients.minerva.getBlockNumber(),
-    clients.sepolia.getBlockNumber(),
-  ]);
-  const minervaHead = Number(minervaHeadRaw);
-  const sepoliaHead = Number(sepoliaHeadRaw);
+  const minervaHead = Number(await clients.minerva.getBlockNumber());
   updateChainHead(store, config.minervaChainId, minervaHead, config.confirmationsMinerva);
-  updateChainHead(store, config.sepoliaChainId, sepoliaHead, config.confirmationsSepolia);
 
   const minervaCursor = store.scannerCursors.get(
     scannerCursorKey(config.minervaChainId, config.minervaNativeBridgeVault, "NativeMRVLocked"),
   );
-  const sepoliaCursor = store.scannerCursors.get(
-    scannerCursorKey(config.sepoliaChainId, config.sepoliaDepositAdapter, "SepoliaMRVBridgeDeposit"),
-  );
-
-  return Promise.all([
+  const scans: Promise<ScanSummary>[] = [
     scanRange({
       store,
       client: clients.minerva,
       config,
       chainId: config.minervaChainId,
       address: config.minervaNativeBridgeVault,
-      eventName: "NativeMRVLocked",
-      fromBlock: (minervaCursor?.lastScannedBlock ?? Math.max(0, minervaHead - 2_000)) + 1,
+      source: { kind: "minerva" },
+      fromBlock: (minervaCursor?.lastScannedBlock ?? Math.max(0, minervaHead - MINERVA_MAX_LOG_RANGE)) + 1,
       toBlock: minervaHead,
+      maxRange: MINERVA_MAX_LOG_RANGE,
     }),
-    scanRange({
-      store,
-      client: clients.sepolia,
-      config,
-      chainId: config.sepoliaChainId,
-      address: config.sepoliaDepositAdapter,
-      eventName: "SepoliaMRVBridgeDeposit",
-      fromBlock: (sepoliaCursor?.lastScannedBlock ?? Math.max(0, sepoliaHead - 2_000)) + 1,
-      toBlock: sepoliaHead,
-    }),
-  ]);
+  ];
+
+  for (const remote of config.remoteChains) {
+    if (!remote.deployed) continue;
+    const client = remoteClient(clients, remote.chainId);
+    const head = await readRemoteHead(client, remote);
+    setChainHead(store, remote, head);
+    const cursor = store.scannerCursors.get(scannerCursorKey(remote.chainId, remote.depositAdapter, remote.depositEvent));
+    scans.push(
+      scanRange({
+        store,
+        client,
+        config,
+        chainId: remote.chainId,
+        address: remote.depositAdapter,
+        source: { kind: "remote", remote },
+        fromBlock: (cursor?.lastScannedBlock ?? Math.max(0, head.latestBlock - remote.maxLogRangeBlocks)) + 1,
+        toBlock: head.latestBlock,
+        maxRange: remote.maxLogRangeBlocks,
+      }),
+    );
+  }
+  return Promise.all(scans);
+}
+
+function setChainHead(store: RelayerStore, remote: RemoteChainConfig, head: ChainHead) {
+  store.chainHeads.set(remote.chainId, {
+    latestBlock: head.latestBlock,
+    finalizedBlock: finalizedBlockFor(remote.finality, head.latestBlock, head.finalizedTagBlock),
+  });
 }
 
 export async function refreshBridgeMessageReadiness(
@@ -191,31 +233,43 @@ export async function refreshBridgeMessageReadiness(
   clients: BridgeClients = createBridgeClients(),
   config: BridgeConfig = getBridgeConfigFromEnv(),
 ): Promise<void> {
-  const [minervaHeadRaw, sepoliaHeadRaw, sepoliaLiquidity, minervaLiquidity] = await Promise.all([
-    clients.minerva.getBlockNumber(),
-    clients.sepolia.getBlockNumber(),
-    clients.sepolia.readContract({
-      address: config.sepoliaLiquidityVault,
-      abi: liquidityVaultAbi,
-      functionName: "availableLiquidity",
-    }),
-    clients.minerva.readContract({
-      address: config.minervaNativeBridgeVault,
-      abi: nativeVaultAbi,
-      functionName: "availableNativeLiquidity",
-    }),
-  ]);
-  const minervaHead = Number(minervaHeadRaw);
-  const sepoliaHead = Number(sepoliaHeadRaw);
+  const minervaHead = Number(await clients.minerva.getBlockNumber());
+  updateChainHead(store, config.minervaChainId, minervaHead, config.confirmationsMinerva);
+  const minervaLiquidity = await clients.minerva.readContract({
+    address: config.minervaNativeBridgeVault,
+    abi: nativeVaultAbi,
+    functionName: "availableNativeLiquidity",
+  });
+
+  const remoteLiquidity = new Map<number, bigint>();
+  for (const remote of config.remoteChains) {
+    if (!remote.deployed) continue;
+    const client = remoteClient(clients, remote.chainId);
+    setChainHead(store, remote, await readRemoteHead(client, remote));
+    remoteLiquidity.set(
+      remote.chainId,
+      await client.readContract({ address: remote.liquidityVault, abi: liquidityVaultAbi, functionName: "availableLiquidity" }),
+    );
+  }
 
   for (const record of store.messages.values()) {
-    const sourceHead = record.direction === "minerva_to_sepolia" ? minervaHead : sepoliaHead;
-    refreshFinality(record, sourceHead, config);
+    const sourceHead = store.chainHeads.get(record.sourceChainId);
+    if (!sourceHead) continue;
+    refreshFinality(record, sourceHead.latestBlock, config, sourceHead.finalizedBlock);
     if (record.sourceFinalized && (record.status === "Attested" || record.status === "PendingLiquidity")) {
-      const destinationLiquidity = record.direction === "minerva_to_sepolia" ? sepoliaLiquidity : minervaLiquidity;
+      const destinationLiquidity = isMinervaOutbound(record.direction)
+        ? remoteLiquidity.get(record.destinationChainId)
+        : minervaLiquidity;
+      if (destinationLiquidity === undefined) continue;
       classifyLiquidity(record, destinationLiquidity.toString(), config);
     }
   }
+}
+
+export function remoteOf(config: BridgeConfig, chainId: number | bigint): RemoteChainConfig {
+  const remote = remoteChainById(config, chainId);
+  if (!remote) throw new Error(`chain ${chainId} is not a configured remote chain`);
+  return remote;
 }
 
 export function startRelayerPolling(params: {

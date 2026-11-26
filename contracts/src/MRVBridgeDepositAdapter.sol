@@ -11,7 +11,14 @@ interface IBridgeLiquidityVaultReplenish {
     function replenish(uint256 lpAmount, uint256 protocolAmount) external;
 }
 
-contract SepoliaMRVBridgeDepositAdapter is BridgeAccessControl {
+/// @title MRVBridgeDepositAdapter
+/// @notice Remote-chain entry point for `ERC-20 MRV -> native MRV on Minerva`. One adapter is
+/// deployed per remote chain (Sepolia, Robinhood Chain, Ethereum); `localChainId` is the chain
+/// it runs on and is written into every message, so a deposit on one chain can never be
+/// replayed as a message from another. User MRV stays in escrow here until guardians attest
+/// the Minerva release (then it becomes bridge inventory and can be swept to the vault) or
+/// attest that Minerva recorded the message as Expired (then the depositor can refund).
+contract MRVBridgeDepositAdapter is BridgeAccessControl {
     using BridgeMessageCodec for BridgeMessageCodec.BridgeMessage;
 
     bytes32 public constant PAUSER_ROLE = keccak256("PAUSER_ROLE");
@@ -28,7 +35,8 @@ contract SepoliaMRVBridgeDepositAdapter is BridgeAccessControl {
     uint16 public constant BPS_DENOMINATOR = 10_000;
 
     IERC20 public immutable mrv;
-    uint256 public immutable sepoliaChainId;
+    /// @notice The chain this adapter is deployed on; the source chain of every deposit message.
+    uint256 public immutable localChainId;
     uint256 public immutable minervaChainId;
 
     address public liquidityVault;
@@ -44,7 +52,6 @@ contract SepoliaMRVBridgeDepositAdapter is BridgeAccessControl {
     mapping(bytes32 => bool) public bridgeDeposits;
     mapping(bytes32 => address) public depositSender;
     mapping(bytes32 => uint256) public depositAmount;
-    // Escrow accounting (appended after the original layout).
     address public guardianManager;
     mapping(bytes32 => uint256) public depositGross;
     mapping(bytes32 => DepositStatus) public depositStatus;
@@ -56,7 +63,7 @@ contract SepoliaMRVBridgeDepositAdapter is BridgeAccessControl {
     /// @notice MRV from executed deposits attributed to protocol inventory, including fees.
     uint256 public settledProtocolMRV;
 
-    event SepoliaMRVBridgeDeposit(
+    event MRVBridgeDeposit(
         bytes32 indexed messageHash,
         uint256 indexed nonce,
         address indexed sender,
@@ -84,6 +91,7 @@ contract SepoliaMRVBridgeDepositAdapter is BridgeAccessControl {
     error DailyTransferCapExceeded();
     error InvalidRecipient();
     error InvalidDeadline();
+    error InvalidChainId();
     error GuardianManagerNotSet();
     error InvalidGuardianAttestation();
     error DepositNotEscrowed();
@@ -96,7 +104,7 @@ contract SepoliaMRVBridgeDepositAdapter is BridgeAccessControl {
     constructor(
         address initialOwner,
         IERC20 mrvToken,
-        uint256 initialSepoliaChainId,
+        uint256 initialLocalChainId,
         uint256 initialMinervaChainId,
         address initialLiquidityVault,
         uint256 initialMinBridgeAmount,
@@ -106,8 +114,11 @@ contract SepoliaMRVBridgeDepositAdapter is BridgeAccessControl {
     ) BridgeAccessControl(initialOwner) {
         if (address(mrvToken) == address(0)) revert ZeroAddress();
         if (initialBridgeFeeBps > BPS_DENOMINATOR) revert InvalidAmount();
+        if (initialLocalChainId == 0 || initialMinervaChainId == 0 || initialLocalChainId == initialMinervaChainId) {
+            revert InvalidChainId();
+        }
         mrv = mrvToken;
-        sepoliaChainId = initialSepoliaChainId;
+        localChainId = initialLocalChainId;
         minervaChainId = initialMinervaChainId;
         liquidityVault = initialLiquidityVault;
         minBridgeAmount = initialMinBridgeAmount;
@@ -132,7 +143,7 @@ contract SepoliaMRVBridgeDepositAdapter is BridgeAccessControl {
 
         outboundNonce++;
         BridgeMessageCodec.BridgeMessage memory message = BridgeMessageCodec.BridgeMessage({
-            sourceChainId: sepoliaChainId,
+            sourceChainId: localChainId,
             destinationChainId: minervaChainId,
             sourceAsset: address(mrv),
             destinationAsset: BridgeMessageCodec.NATIVE_MRV_ASSET,
@@ -154,14 +165,14 @@ contract SepoliaMRVBridgeDepositAdapter is BridgeAccessControl {
         escrowedMRV += amount;
         if (!mrv.transferFrom(msg.sender, address(this), amount)) revert TransferFailed();
 
-        emit SepoliaMRVBridgeDeposit(
+        emit MRVBridgeDeposit(
             messageHash,
             outboundNonce,
             msg.sender,
             minervaRecipient,
             netAmount,
             fee,
-            sepoliaChainId,
+            localChainId,
             minervaChainId,
             deadline
         );

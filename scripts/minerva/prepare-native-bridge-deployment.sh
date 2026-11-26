@@ -25,6 +25,8 @@ set +a
 : "${MINERVA_CHAIN_ID:=77137}"
 : "${SEPOLIA_CHAIN_ID:=11155111}"
 : "${SEPOLIA_MRV_TOKEN:=${ETHEREUM_MRV_ADDRESS:?ETHEREUM_MRV_ADDRESS or SEPOLIA_MRV_TOKEN is required}}"
+# Remote chains as <chainId>:<mrv address> pairs, first = default (Robinhood Chain testnet 46630, mainnet 4663).
+: "${MINERVA_BRIDGE_REMOTE_CHAINS:=$SEPOLIA_CHAIN_ID:$SEPOLIA_MRV_TOKEN}"
 : "${MIN_BRIDGE_AMOUNT_WEI:=1000000000000000000}"
 : "${MAX_SINGLE_RELEASE_MRV_WEI:=100000000000000000000000}"
 : "${DAILY_RELEASE_CAP_MRV_WEI:=500000000000000000000000}"
@@ -37,6 +39,7 @@ set +a
 export MINERVA_CHAIN_ID
 export SEPOLIA_CHAIN_ID
 export SEPOLIA_MRV_TOKEN
+export MINERVA_BRIDGE_REMOTE_CHAINS
 export MIN_BRIDGE_AMOUNT_WEI
 export MAX_SINGLE_RELEASE_MRV_WEI
 export DAILY_RELEASE_CAP_MRV_WEI
@@ -75,8 +78,10 @@ const manifest = {
   guardianMode: process.env.GUARDIAN_MODE,
   constructorConfig: {
     minervaChainId: process.env.MINERVA_CHAIN_ID,
-    sepoliaChainId: process.env.SEPOLIA_CHAIN_ID,
-    sepoliaMRV: process.env.SEPOLIA_MRV_TOKEN,
+    remoteChains: process.env.MINERVA_BRIDGE_REMOTE_CHAINS.split(",").map((entry) => {
+      const [chainId, asset] = entry.trim().split(":");
+      return { chainId, asset };
+    }),
     minBridgeAmountWei: process.env.MIN_BRIDGE_AMOUNT_WEI,
     maxSingleTransferWei: process.env.MAX_SINGLE_RELEASE_MRV_WEI,
     dailyTransferCapWei: process.env.DAILY_RELEASE_CAP_MRV_WEI,

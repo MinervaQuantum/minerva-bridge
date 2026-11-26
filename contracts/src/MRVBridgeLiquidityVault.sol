@@ -12,7 +12,7 @@ interface IRewardShareSink {
 }
 
 /// @title MRVBridgeLiquidityVault
-/// @notice Ethereum-side liquidity vault with explicit inventory ledgers.
+/// @notice Remote-chain (Sepolia, Robinhood Chain, Ethereum) liquidity vault with explicit inventory ledgers.
 ///
 ///   balance == lpInventory + protocolInventory + pendingWithdrawalMRV
 ///
@@ -65,7 +65,8 @@ contract MRVBridgeLiquidityVault is BridgeAccessControl {
     uint256 public dailyReleaseDay;
 
     uint256 public minervaChainId;
-    uint256 public sepoliaChainId;
+    /// @notice The chain this vault is deployed on; the destination of every Minerva lock it releases.
+    uint256 public localChainId;
     uint256 public expiryMargin;
 
     mapping(address => uint256) public sharesOf;
@@ -97,7 +98,7 @@ contract MRVBridgeLiquidityVault is BridgeAccessControl {
     event VaultPaused(bytes32 indexed pauseType, bool paused);
     event CapsUpdated(uint256 maxSingleRelease, uint256 dailyReleaseCap, uint256 maxReleaseBpsOfAvailable, uint256 dailyReleaseBpsOfAvailable);
     event RewardDistributorUpdated(address indexed rewardDistributor);
-    event BridgeConfigured(uint256 minervaChainId, uint256 sepoliaChainId, address registry, address guardianManager, uint256 expiryMargin);
+    event BridgeConfigured(uint256 minervaChainId, uint256 localChainId, address registry, address guardianManager, uint256 expiryMargin);
     event InboundMessageExpired(bytes32 indexed messageHash, uint256 deadline);
 
     error DepositsPaused();
@@ -307,7 +308,7 @@ contract MRVBridgeLiquidityVault is BridgeAccessControl {
         emit LiquidityUnreserved(messageHash, amount);
     }
 
-    /// @notice Releases vault liquidity to the recipient of a Minerva -> Ethereum message.
+    /// @notice Releases vault liquidity to the recipient of a Minerva -> remote-chain message.
     /// Draws protocol inventory first, then LP inventory, and reports the split.
     function releaseToBridgeRecipient(
         BridgeMessageCodec.BridgeMessage calldata message,
@@ -371,19 +372,19 @@ contract MRVBridgeLiquidityVault is BridgeAccessControl {
 
     function configureBridge(
         uint256 newMinervaChainId,
-        uint256 newSepoliaChainId,
+        uint256 newLocalChainId,
         address registry,
         address newGuardianManager,
         uint256 newExpiryMargin
     ) external onlyOwner {
         if (registry == address(0) || newGuardianManager == address(0)) revert ZeroAddress();
-        if (newMinervaChainId == 0 || newSepoliaChainId == 0) revert InvalidAmount();
+        if (newMinervaChainId == 0 || newLocalChainId == 0) revert InvalidAmount();
         minervaChainId = newMinervaChainId;
-        sepoliaChainId = newSepoliaChainId;
+        localChainId = newLocalChainId;
         bridgeMessageRegistry = registry;
         guardianManager = newGuardianManager;
         expiryMargin = newExpiryMargin;
-        emit BridgeConfigured(newMinervaChainId, newSepoliaChainId, registry, newGuardianManager, newExpiryMargin);
+        emit BridgeConfigured(newMinervaChainId, newLocalChainId, registry, newGuardianManager, newExpiryMargin);
     }
 
     function setRewardDistributor(address distributor) external onlyOwner {
@@ -431,7 +432,7 @@ contract MRVBridgeLiquidityVault is BridgeAccessControl {
             revert BridgeNotConfigured();
         }
         if (message.sourceChainId != minervaChainId) revert InvalidSourceChain();
-        if (message.destinationChainId != sepoliaChainId) revert InvalidDestinationChain();
+        if (message.destinationChainId != localChainId) revert InvalidDestinationChain();
         if (message.sourceAsset != BridgeMessageCodec.NATIVE_MRV_ASSET) revert InvalidSourceAsset();
         if (message.destinationAsset != address(mrv)) revert InvalidDestinationAsset();
         if (message.recipient == address(0)) revert InvalidRecipient();

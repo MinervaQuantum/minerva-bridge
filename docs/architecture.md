@@ -1,6 +1,19 @@
 # Architecture
 
-Minerva Bridge is a liquidity-backed bridge between the existing fixed-supply Ethereum MRV token and native MRV on Minerva. The system does not mint or wrap Ethereum MRV.
+Minerva Bridge is a liquidity-backed bridge between ERC-20 MRV on one or more EVM "remote chains" and native MRV on Minerva. The system does not mint or wrap MRV.
+
+## Remote Chains
+
+Each remote chain carries the same contract set (liquidity vault, message registry, guardian manager, fee collector, deposit adapter) and its own finality rule. The Minerva vault keeps a registry of remote chains (`remoteAssets[chainId]`, the ERC-20 MRV address on that chain); a lock names its destination chain and the message hash binds the destination chain id and asset, so a message for one chain can never be released on another. Inbound nonces are tracked per source chain.
+
+| Key | Chain | Chain id | Stack | Finality rule |
+|---|---|---|---|---|
+| `sepolia` | Ethereum Sepolia | 11155111 | L1 testnet | 32 confirmations |
+| `robinhood-testnet` | Robinhood Chain Testnet | 46630 | Arbitrum Orbit on Sepolia | node `finalized` tag, floor 64 blocks |
+| `robinhood` | Robinhood Chain | 4663 | Arbitrum Orbit on Ethereum | node `finalized` tag, floor 64 blocks |
+| `ethereum` | Ethereum | 1 | L1 | 64 confirmations (reserved, not deployed) |
+
+Robinhood Chain is the launch target. Its parameters were checked against the public RPCs on 2026-11-26: both networks run `nitro/v3.13`, every block carries `l1BlockNumber`, the `safe` and `finalized` tags are served, blocks arrive every 0.16 s (testnet) and 0.28 s (mainnet), and the finalized tag trailed the head by roughly 20 minutes. The profiles live in `packages/bridge-config` (`remoteChainProfiles`); `BRIDGE_REMOTE_CHAINS` selects which are active.
 
 ## V1 Model
 
@@ -10,10 +23,10 @@ LP principal can become unavailable while bridge demand consumes Ethereum-side l
 
 ## Components
 
-- Ethereum contracts: vault, ETH rewards, message registry, guardian manager, fee collector.
-- Sepolia deposit adapter: `SepoliaMRVBridgeDepositAdapter` emits user bridge deposits for `Sepolia MRV -> Minerva native MRV`; existing LP deposits remain LP-only.
+- Remote-chain contracts (one set per chain): vault, ETH rewards, message registry, guardian manager, fee collector.
+- Deposit adapter: `MRVBridgeDepositAdapter` emits `MRVBridgeDeposit` for `remote MRV -> Minerva native MRV`; its `localChainId` is written into every message. The first Sepolia adapter emits the older `SepoliaMRVBridgeDeposit` name with the same layout; existing LP deposits remain LP-only.
 - Minerva side: `MinervaNativeBridgeVault`, `MinervaBridgeMessageRegistry`, and `MinervaBridgeGuardianVerifier` handle native MRV locks, releases, nonce tracking, replay protection, refunds, and guardian checks.
-- Relayer: observes finalized events on both chains, constructs bridge messages, gathers attestations, submits executions.
+- Relayer: observes finalized events on Minerva and every active remote chain, constructs bridge messages, gathers attestations, submits executions. Each remote chain has its own RPC client, relayer key, guardian keys and log-scan chunk size.
 - Indexer/API: exposes bridge liquidity, user positions, message status, reward epochs, and health.
 - Monitor/finalizer: tracks bridge risk surfaces and finalizes reward epochs.
 - Web app: bridge, liquidity, rewards, history, status, and admin console.
@@ -31,8 +44,15 @@ hash and destination chain ID) and the source-side lock or deposit becomes refun
 No timer ever refunds on its own. Executed transfers are settled on the source chain by the relayer
 (`confirmOutboundExecuted`, `confirmDepositExecuted`) and cannot be cancelled afterwards.
 
-The canonical native-MRV bridge asset identifier is `0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE`. The canonical message domain is `keccak256("MINERVA_BRIDGE_MESSAGE_V1")`, matching the deployed Sepolia registry domain.
+The canonical native-MRV bridge asset identifier is `0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE`. The canonical message domain is `keccak256("MINERVA_BRIDGE_MESSAGE_V1")`, matching the deployed Sepolia registry domain; every remote chain uses the same domain, and the chain ids inside the message keep them apart.
 
-## Minerva PoW Finality
+## Finality
 
-Minerva is treated as a sovereign PoW L1. Relayers must wait `MINERVA_CONFIRMATIONS` before executing a Sepolia release from a Minerva lock event, then re-check that the event still exists before submitting the destination transaction. The default for this milestone is 50 Minerva confirmations and 32 Sepolia confirmations.
+Minerva is treated as a sovereign PoW L1. Relayers must wait `MINERVA_CONFIRMATIONS` (default 50) before executing a remote release from a Minerva lock event, then re-check that the event still exists before submitting the destination transaction.
+
+Remote chains declare one of two rules:
+
+- `confirmations`: the event block must have N blocks on top of it (Sepolia 32, Ethereum 64).
+- `finalized-tag`: for Arbitrum Orbit chains such as Robinhood Chain. The event block must be at or below the block the node reports for `eth_getBlockByNumber("finalized")`, which Nitro advances only once the batch containing the block has been posted to the parent chain and that parent block is itself finalized. Sequencer (soft) confirmations are never trusted; `minConfirmations` is only a sanity floor. In practice this is about 20 minutes behind the head. A release is never attempted before the tag covers the deposit, whatever the block count.
+
+The relayer stores both the latest and the finalized block per chain and exposes them at `/bridge/status`; the `bridge-monitor` lists a `<chain>-finality-lag` surface for every finalized-tag chain so a stalled batch poster is visible.

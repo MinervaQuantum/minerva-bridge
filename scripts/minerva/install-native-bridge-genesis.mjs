@@ -186,14 +186,40 @@ function patchImmutableReferences(bytecode, immutableReferences, replacements) {
 
 function vaultImmutableReplacements(immutableReferences, config) {
   const ids = Object.keys(immutableReferences ?? {}).sort((a, b) => Number(a) - Number(b));
-  if (ids.length !== 3) {
-    throw new Error(`expected 3 MinervaNativeBridgeVault immutables, found ${ids.length}`);
+  if (ids.length !== 1) {
+    throw new Error(`expected 1 MinervaNativeBridgeVault immutable (minervaChainId), found ${ids.length}`);
   }
-  return {
-    [ids[0]]: word(BigInt(config.minervaChainId)),
-    [ids[1]]: word(BigInt(config.sepoliaChainId)),
-    [ids[2]]: addressWord(config.sepoliaMRV),
-  };
+  return { [ids[0]]: word(BigInt(config.minervaChainId)) };
+}
+
+function uintMappingSlot(key, baseSlot) {
+  return keccak256(encodeAbiParameters([{ type: "uint256" }, { type: "uint256" }], [BigInt(key), BigInt(baseSlot)]));
+}
+
+/**
+ * Remote chains the vault accepts, as "chainId:mrvAddress" pairs in MINERVA_BRIDGE_REMOTE_CHAINS
+ * (comma separated, first = default), falling back to the single-chain SEPOLIA_* variables.
+ * Robinhood Chain testnet is 46630, Robinhood Chain 4663, Sepolia 11155111.
+ */
+function parseRemoteChains() {
+  const raw = process.env.MINERVA_BRIDGE_REMOTE_CHAINS;
+  if (raw && raw.trim()) {
+    const chains = raw.split(",").map((entry) => entry.trim()).filter(Boolean).map((entry) => {
+      const [chainId, asset] = entry.split(":");
+      if (!/^\d+$/.test(chainId ?? "") || !/^0x[0-9a-fA-F]{40}$/.test(asset ?? "")) {
+        throw new Error(`MINERVA_BRIDGE_REMOTE_CHAINS entry "${entry}" must be <chainId>:<0x address>`);
+      }
+      return { chainId: String(Number(chainId)), asset: getAddress(asset) };
+    });
+    if (chains.length === 0) throw new Error("MINERVA_BRIDGE_REMOTE_CHAINS is empty");
+    return chains;
+  }
+  return [
+    {
+      chainId: String(Number(process.env.SEPOLIA_CHAIN_ID || "11155111")),
+      asset: getAddress(process.env.SEPOLIA_MRV_TOKEN || process.env.ETHEREUM_MRV_ADDRESS || "0x5987384F96b17B00571696141192Bdc91CcDAA84"),
+    },
+  ];
 }
 
 function setRole(storage, role, account) {
@@ -284,7 +310,15 @@ function buildVaultAlloc(vaultCode, admin, guardian, config) {
     // Ledger: the genesis-seeded balance is protocol-owned inventory (slot 24, pinned by
     // testLedgerStorageSlotsMatchGenesisInstaller).
     [storageKey(24)]: word(config.initialNativeLiquidityWei),
+    // Remote chains: remoteAssets mapping (slot 25), _remoteChainIds array (slot 26),
+    // defaultRemoteChainId (slot 27); pinned by testLedgerStorageSlotsMatchGenesisInstaller.
+    [storageKey(26)]: word(BigInt(config.remoteChains.length)),
+    [storageKey(27)]: word(BigInt(config.remoteChains[0].chainId)),
   };
+  config.remoteChains.forEach((remote, index) => {
+    storage[uintMappingSlot(remote.chainId, 25)] = addressStorageValue(remote.asset);
+    storage[arrayElementSlot(26n, BigInt(index))] = word(BigInt(remote.chainId));
+  });
   setRole(storage, roles.defaultAdmin, admin);
   setRole(storage, roles.relayer, guardian);
   setRole(storage, roles.pauser, admin);
@@ -341,8 +375,7 @@ async function main() {
   const guardian = getAddress(process.env.MINERVA_BRIDGE_GUARDIAN_ADDRESS || admin);
   const config = {
     minervaChainId: String(chainIds[args.network]),
-    sepoliaChainId: process.env.SEPOLIA_CHAIN_ID || "11155111",
-    sepoliaMRV: getAddress(process.env.SEPOLIA_MRV_TOKEN || process.env.ETHEREUM_MRV_ADDRESS || "0x5987384F96b17B00571696141192Bdc91CcDAA84"),
+    remoteChains: parseRemoteChains(),
     minBridgeAmountWei: process.env.MIN_BRIDGE_AMOUNT_WEI || "1000000000000000000",
     maxSingleTransferWei: process.env.MAX_SINGLE_RELEASE_MRV_WEI || "100000000000000000000000",
     dailyTransferCapWei: process.env.DAILY_RELEASE_CAP_MRV_WEI || "500000000000000000000000",
@@ -399,6 +432,9 @@ async function main() {
   console.log(`[minerva-native-bridge] native vault ${bridgeContracts.nativeBridgeVault}`);
   console.log(`[minerva-native-bridge] admin ${admin}`);
   console.log(`[minerva-native-bridge] guardian ${guardian}`);
+  for (const remote of config.remoteChains) {
+    console.log(`[minerva-native-bridge] remote chain ${remote.chainId} MRV ${remote.asset}${remote === config.remoteChains[0] ? " (default)" : ""}`);
+  }
 }
 
 main().catch((error) => {

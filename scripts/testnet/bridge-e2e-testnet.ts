@@ -54,7 +54,7 @@ const sepoliaVaultAbi = parseAbi([
 const sepoliaAdapterAbi = parseAbi(["function bridgeToMinerva(address minervaRecipient,uint256 amount,uint256 deadline) returns (bytes32)"]);
 const nativeVaultAbi = parseAbi([
   "function availableNativeLiquidity() view returns (uint256)",
-  "function lockNativeMRV(address ethereumRecipient,uint256 deadline) payable returns (bytes32)",
+  "function lockNativeMRV(address remoteRecipient,uint256 deadline) payable returns (bytes32)",
 ]);
 
 function optionalEnv(...names: string[]): string | undefined {
@@ -166,8 +166,10 @@ async function runExecutableBridgeE2E(params: {
     logIndex: sepoliaLog.logIndex,
   });
   observeBridgeEvent(store, sepoliaObserved);
-  await refreshBridgeMessageReadiness(store, { sepolia, minerva }, config);
-  const executedSepoliaToMinerva = await executeReadyBridgeMessages(store, { sepolia, minerva }, config);
+  // The relayer keys remote clients by chain id; the single-chain harness only has Sepolia.
+  const relayerClients = { sepolia, minerva, remotes: new Map([[config.sepoliaChainId, sepolia]]) };
+  await refreshBridgeMessageReadiness(store, relayerClients, config);
+  const executedSepoliaToMinerva = await executeReadyBridgeMessages(store, relayerClients, config);
   if (executedSepoliaToMinerva.length !== 1) throw new Error("Sepolia -> Minerva message did not execute");
 
   const { signMinervaPQTxV1, sendRawMinervaPQTxV1 } = await import("../../packages/minerva-pq-tx/src/index.js");
@@ -209,7 +211,7 @@ async function runExecutableBridgeE2E(params: {
       messageHash: qLog.args.messageHash as Hex,
       nonce: qLog.args.nonce as bigint,
       sender: qLog.args.sender as Address,
-      recipient: qLog.args.ethereumRecipient as Address,
+      recipient: qLog.args.remoteRecipient as Address,
       amount: qLog.args.amount as bigint,
       fee: qLog.args.fee as bigint,
       sourceChainId: qLog.args.sourceChainId as bigint,
@@ -223,8 +225,8 @@ async function runExecutableBridgeE2E(params: {
     logIndex: qLog.logIndex,
   });
   observeBridgeEvent(store, qObserved);
-  await refreshBridgeMessageReadiness(store, { sepolia, minerva }, config);
-  const executedMinervaToSepolia = await executeReadyBridgeMessages(store, { sepolia, minerva }, config);
+  await refreshBridgeMessageReadiness(store, relayerClients, config);
+  const executedMinervaToSepolia = await executeReadyBridgeMessages(store, relayerClients, config);
   if (!executedMinervaToSepolia.some((record) => record.messageHash === qObserved.messageHash)) {
     throw new Error("Minerva -> Sepolia message did not execute");
   }

@@ -1,5 +1,5 @@
 import http from "node:http";
-import { getBridgeConfigFromEnv } from "@minerva-bridge/bridge-config";
+import { describeFinality, getBridgeConfigFromEnv } from "@minerva-bridge/bridge-config";
 
 const config = getBridgeConfigFromEnv();
 const port = Number(process.env.BRIDGE_MONITOR_PORT ?? 18702);
@@ -10,17 +10,27 @@ export function monitorStatus() {
     service: "bridge-monitor",
     alertsEnabled: false,
     watchedSurfaces: [
-      "sepolia-vault-liquidity",
+      ...config.remoteChains.map((remote) => `${remote.key}-vault-liquidity`),
       "minerva-native-liquidity",
       "reserved-liquidity",
       "relayer-lag",
       "guardian-quorum",
       "source-chain-reorgs",
+      // Orbit rollups: the sequencer feed can run far ahead of the finalized tag; alert when the gap grows.
+      ...config.remoteChains.filter((remote) => remote.finality.kind === "finalized-tag").map((remote) => `${remote.key}-finality-lag`),
       "refund-queue",
       "epoch-finalization",
     ],
-    chainIds: { ethereum: config.ethereumChainId, minerva: config.minervaChainId },
-    finality: { sepolia: config.confirmationsSepolia, minerva: config.confirmationsMinerva },
+    chainIds: {
+      ethereum: config.ethereumChainId,
+      minerva: config.minervaChainId,
+      remotes: Object.fromEntries(config.remoteChains.map((remote) => [remote.key, remote.chainId])),
+    },
+    finality: {
+      sepolia: config.confirmationsSepolia,
+      minerva: config.confirmationsMinerva,
+      remotes: Object.fromEntries(config.remoteChains.map((remote) => [remote.key, describeFinality(remote.finality)])),
+    },
   };
 }
 

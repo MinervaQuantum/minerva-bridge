@@ -58,6 +58,22 @@ export const depositAdapterAbi = [
   },
   {
     type: "event",
+    name: "MRVBridgeDeposit",
+    inputs: [
+      { name: "messageHash", type: "bytes32", indexed: true },
+      { name: "nonce", type: "uint256", indexed: true },
+      { name: "sender", type: "address", indexed: true },
+      { name: "minervaRecipient", type: "address", indexed: false },
+      { name: "amount", type: "uint256", indexed: false },
+      { name: "fee", type: "uint256", indexed: false },
+      { name: "sourceChainId", type: "uint256", indexed: false },
+      { name: "destinationChainId", type: "uint256", indexed: false },
+      { name: "deadline", type: "uint256", indexed: false },
+    ],
+  },
+  {
+    // Emitted by the first Sepolia adapter; same layout as MRVBridgeDeposit.
+    type: "event",
     name: "SepoliaMRVBridgeDeposit",
     inputs: [
       { name: "messageHash", type: "bytes32", indexed: true },
@@ -187,10 +203,35 @@ export const nativeBridgeVaultAbi = [
     name: "lockNativeMRV",
     stateMutability: "payable",
     inputs: [
-      { name: "ethereumRecipient", type: "address" },
+      { name: "remoteRecipient", type: "address" },
       { name: "deadline", type: "uint256" },
     ],
     outputs: [{ name: "messageHash", type: "bytes32" }],
+  },
+  {
+    type: "function",
+    name: "lockNativeMRVTo",
+    stateMutability: "payable",
+    inputs: [
+      { name: "destinationChainId", type: "uint256" },
+      { name: "remoteRecipient", type: "address" },
+      { name: "deadline", type: "uint256" },
+    ],
+    outputs: [{ name: "messageHash", type: "bytes32" }],
+  },
+  {
+    type: "function",
+    name: "remoteChainIds",
+    stateMutability: "view",
+    inputs: [],
+    outputs: [{ type: "uint256[]" }],
+  },
+  {
+    type: "function",
+    name: "remoteAssets",
+    stateMutability: "view",
+    inputs: [{ name: "chainId", type: "uint256" }],
+    outputs: [{ type: "address" }],
   },
   {
     type: "function",

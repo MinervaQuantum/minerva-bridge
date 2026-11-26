@@ -14,7 +14,11 @@ import {
 import { ConnectButton } from "@rainbow-me/rainbowkit";
 import {
   defaultBridgeConfig as CFG,
+  inboundDirection,
+  outboundDirection,
+  remoteChainProfiles,
   type BridgeDirection,
+  type RemoteChainKey,
 } from "@minerva-bridge/bridge-config";
 import { erc20Abi, depositAdapterAbi, nativeBridgeVaultAbi } from "@/lib/abis";
 import {
@@ -22,13 +26,13 @@ import {
   fetchLiquidity,
   fetchQuote,
   type PublicBridgeConfig,
+  type PublicRemoteChain,
   type Quote,
 } from "@/lib/api";
 import { parseMrv, toMrv, truncate, isEvmAddress } from "@/lib/format";
 
 const REFRESH_SECONDS = 20;
 
-type Dir = BridgeDirection;
 type MinervaProvider = {
   isMinerva?: boolean;
   selectedAddress?: string | null;
@@ -51,6 +55,51 @@ declare global {
 type WindowWithWallets = Window & {
   ethereum?: unknown;
 };
+
+/** The subset of a remote chain the card needs; built from the indexer or the built-in profiles. */
+type RemoteView = {
+  key: RemoteChainKey;
+  name: string;
+  chainId: number;
+  mrvToken: `0x${string}`;
+  depositAdapter: `0x${string}`;
+  deployed: boolean;
+  rollup: boolean;
+  finalityDescription: string;
+  expectedFinalitySeconds: number;
+};
+
+function remoteViewFromProfile(key: RemoteChainKey): RemoteView {
+  const profile = remoteChainProfiles[key];
+  return {
+    key,
+    name: profile.name,
+    chainId: profile.chainId,
+    mrvToken: profile.mrvToken,
+    depositAdapter: profile.depositAdapter,
+    deployed: profile.deployed,
+    rollup: Boolean(profile.rollup),
+    finalityDescription:
+      profile.finality.kind === "confirmations"
+        ? `${profile.finality.confirmations} confirmations`
+        : "node finalized tag (batch posted to the parent chain)",
+    expectedFinalitySeconds: profile.expectedFinalitySeconds,
+  };
+}
+
+function remoteViewFromPublic(chain: PublicRemoteChain): RemoteView {
+  return {
+    key: chain.key,
+    name: chain.name,
+    chainId: chain.chainId,
+    mrvToken: chain.contracts.mrvToken,
+    depositAdapter: chain.contracts.depositAdapter,
+    deployed: chain.deployed,
+    rollup: chain.rollup !== null,
+    finalityDescription: chain.finality.description,
+    expectedFinalitySeconds: chain.finality.expectedSeconds,
+  };
+}
 
 function isMinervaProvider(provider: unknown): provider is MinervaProvider {
   if (!provider || typeof provider !== "object") return false;
@@ -76,12 +125,18 @@ function toHexQuantity(value: bigint): `0x${string}` {
   return `0x${value.toString(16)}` as `0x${string}`;
 }
 
+function formatDuration(seconds: number): string {
+  if (seconds < 90) return `${Math.round(seconds)} s`;
+  return `~${Math.round(seconds / 60)} min`;
+}
+
 export function BridgeCard() {
   const { address, isConnected } = useAccount();
   const chainId = useChainId();
   const { switchChain } = useSwitchChain();
 
-  const [direction, setDirection] = useState<Dir>("sepolia_to_minerva");
+  const [remoteKey, setRemoteKey] = useState<RemoteChainKey>(CFG.defaultRemoteChainKey);
+  const [toMinerva, setToMinerva] = useState(true);
   const [amount, setAmount] = useState("");
   const [recipient, setRecipient] = useState("");
   const [quote, setQuote] = useState<Quote | null>(null);
@@ -95,12 +150,23 @@ export function BridgeCard() {
   const [minervaSubmitting, setMinervaSubmitting] = useState(false);
   const [minervaSourceTxHash, setMinervaSourceTxHash] = useState<`0x${string}` | undefined>();
 
-  const fromSepolia = direction === "sepolia_to_minerva";
+  // Remote chains: from the indexer when it lists them, else the built-in profiles for the default chain.
+  const remotes = useMemo<RemoteView[]>(() => {
+    const published = bridgeConfig?.remoteChains?.map(remoteViewFromPublic) ?? [];
+    if (published.length > 0) return published;
+    return [remoteViewFromProfile(CFG.defaultRemoteChainKey)];
+  }, [bridgeConfig]);
+  const remote = remotes.find((chain) => chain.key === remoteKey) ?? remotes[0];
+  useEffect(() => {
+    if (!remotes.some((chain) => chain.key === remoteKey)) setRemoteKey(remotes[0].key);
+  }, [remotes, remoteKey]);
+
+  const direction: BridgeDirection = toMinerva ? inboundDirection(remote) : outboundDirection(remote);
   const amountWei = parseMrv(amount);
-  const sepoliaChainId = bridgeConfig?.chainIds.sepolia ?? CFG.sepoliaChainId;
+  const remoteChainId = remote.chainId;
   const minervaChainId = bridgeConfig?.chainIds.minerva ?? CFG.minervaChainId;
-  const adapter = bridgeConfig?.sepolia.depositAdapter ?? (CFG.sepoliaDepositAdapter as `0x${string}`);
-  const mrv = bridgeConfig?.assets.sepoliaMRV ?? (CFG.sepoliaMrvToken as `0x${string}`);
+  const adapter = remote.depositAdapter;
+  const mrv = remote.mrvToken;
   const nativeBridgeVault =
     bridgeConfig?.minerva.nativeBridgeVault ?? (CFG.minervaNativeBridgeVault as `0x${string}`);
   const minBridgeAmountWei = bridgeConfig?.fees.minBridgeAmountWei ?? CFG.minBridgeAmountWei;
@@ -166,7 +232,10 @@ export function BridgeCard() {
     let alive = true;
     const ac = new AbortController();
     fetchBridgeConfig(ac.signal).then((config) => {
-      if (alive && config) setBridgeConfig(config);
+      if (alive && config) {
+        setBridgeConfig(config);
+        if (config.defaultRemoteChain) setRemoteKey(config.defaultRemoteChain);
+      }
     });
     return () => {
       alive = false;
@@ -180,14 +249,14 @@ export function BridgeCard() {
     const ac = new AbortController();
     async function load() {
       const liq = await fetchLiquidity(ac.signal);
-      if (alive && liq) setLiquidityWei(liq.sepoliaMRVAvailable);
+      if (alive && liq) setLiquidityWei(liq.remoteMRVAvailable?.[remote.key] ?? liq.sepoliaMRVAvailable);
     }
     load();
     return () => {
       alive = false;
       ac.abort();
     };
-  }, [secs === REFRESH_SECONDS]);
+  }, [secs === REFRESH_SECONDS, remote.key]);
 
   // quote whenever amount/direction change
   useEffect(() => {
@@ -212,13 +281,14 @@ export function BridgeCard() {
     return () => clearInterval(t);
   }, []);
 
-  // allowance (sepolia direction only)
+  // allowance (remote -> Minerva direction only)
   const { data: allowance, refetch: refetchAllowance } = useReadContract({
     address: mrv,
     abi: erc20Abi,
     functionName: "allowance",
     args: address ? [address, adapter] : undefined,
-    query: { enabled: !!address && fromSepolia },
+    chainId: remoteChainId,
+    query: { enabled: !!address && toMinerva && remote.deployed },
   });
 
   const { data: balance } = useReadContract({
@@ -226,28 +296,30 @@ export function BridgeCard() {
     abi: erc20Abi,
     functionName: "balanceOf",
     args: address ? [address] : undefined,
-    query: { enabled: !!address && fromSepolia },
+    chainId: remoteChainId,
+    query: { enabled: !!address && toMinerva && remote.deployed },
   });
 
   const { writeContractAsync, isPending } = useWriteContract();
   const [txHash, setTxHash] = useState<`0x${string}` | undefined>();
   const { isLoading: txMining, isSuccess: txDone } = useWaitForTransactionReceipt({
     hash: txHash,
+    chainId: remoteChainId,
   });
 
-  const needsApproval =
-    fromSepolia && amountWei > 0n && (allowance ?? 0n) < amountWei;
+  const needsApproval = toMinerva && amountWei > 0n && (allowance ?? 0n) < amountWei;
 
-  const sendChain = fromSepolia ? "Sepolia" : "Minerva";
-  const recvChain = fromSepolia ? "Minerva" : "Sepolia";
+  const sendChain = toMinerva ? remote.name : "Minerva";
+  const recvChain = toMinerva ? "Minerva" : remote.name;
 
   const validation = useMemo(() => {
+    if (!remote.deployed) return { ok: false, msg: `The bridge contracts are not deployed on ${remote.name} yet` };
     if (amountWei <= 0n) return { ok: false, msg: "" };
     if (amountWei < BigInt(minBridgeAmountWei))
       return { ok: false, msg: `Minimum is ${toMrv(minBridgeAmountWei)} MRV` };
     if (amountWei > BigInt(CFG.maxSingleReleaseMrvWei))
       return { ok: false, msg: `Max single transfer is ${toMrv(CFG.maxSingleReleaseMrvWei)} MRV` };
-    if (fromSepolia && balance !== undefined && amountWei > (balance as bigint))
+    if (toMinerva && balance !== undefined && amountWei > (balance as bigint))
       return { ok: false, msg: "Insufficient MRV balance" };
     if (!recipient) return { ok: false, msg: `Enter a ${recvChain} recipient address` };
     if (!isEvmAddress(recipient))
@@ -255,12 +327,12 @@ export function BridgeCard() {
     if (quote && !quote.canBridge)
       return { ok: false, msg: "Amount exceeds available liquidity" };
     return { ok: true, msg: "" };
-  }, [amountWei, minBridgeAmountWei, fromSepolia, balance, recipient, quote, recvChain]);
+  }, [remote, amountWei, minBridgeAmountWei, toMinerva, balance, recipient, quote, recvChain]);
 
-  const onBridgeSepolia = useCallback(async () => {
+  const onBridgeFromRemote = useCallback(async () => {
     if (!isConnected || !isEvmAddress(recipient)) return;
-    if (chainId !== sepoliaChainId) {
-      switchChain?.({ chainId: sepoliaChainId });
+    if (chainId !== remoteChainId) {
+      switchChain?.({ chainId: remoteChainId });
       return;
     }
     const deadline = BigInt(Math.floor(Date.now() / 1000) + 3600);
@@ -271,6 +343,7 @@ export function BridgeCard() {
           abi: erc20Abi,
           functionName: "approve",
           args: [adapter, amountWei],
+          chainId: remoteChainId,
         });
         setTxHash(h);
         await refetchAllowance();
@@ -281,12 +354,13 @@ export function BridgeCard() {
         abi: depositAdapterAbi,
         functionName: "bridgeToMinerva",
         args: [recipient as `0x${string}`, amountWei, deadline],
+        chainId: remoteChainId,
       });
       setTxHash(h);
     } catch {
       /* user rejected / revert — surfaced via wallet */
     }
-  }, [isConnected, recipient, chainId, sepoliaChainId, needsApproval, amountWei, switchChain, writeContractAsync, mrv, adapter, refetchAllowance]);
+  }, [isConnected, recipient, chainId, remoteChainId, needsApproval, amountWei, switchChain, writeContractAsync, mrv, adapter, refetchAllowance]);
 
   const connectMinerva = useCallback(async () => {
     const provider = minervaProvider ?? findMinervaProvider();
@@ -335,10 +409,11 @@ export function BridgeCard() {
       }
 
       const deadline = BigInt(Math.floor(Date.now() / 1000) + 3600);
+      // The destination chain is part of the lock, so the vault binds the release to this remote chain.
       const data = encodeFunctionData({
         abi: nativeBridgeVaultAbi,
-        functionName: "lockNativeMRV",
-        args: [recipient as `0x${string}`, deadline],
+        functionName: "lockNativeMRVTo",
+        args: [BigInt(remoteChainId), recipient as `0x${string}`, deadline],
       });
       const result = await provider.request({
         method: "eth_sendTransaction",
@@ -353,7 +428,7 @@ export function BridgeCard() {
       });
       if (typeof result === "string" && result.startsWith("0x")) {
         setMinervaSourceTxHash(result as `0x${string}`);
-        setMinervaMessage("Minerva lock submitted. The relayer will release Sepolia MRV after finality.");
+        setMinervaMessage(`Minerva lock submitted. The relayer will release MRV on ${remote.name} after finality.`);
       } else {
         setMinervaMessage("Minerva Wallet returned without a transaction hash.");
       }
@@ -370,6 +445,8 @@ export function BridgeCard() {
     minervaProvider,
     minervaChainId,
     recipient,
+    remote.name,
+    remoteChainId,
     validation.ok,
   ]);
 
@@ -380,22 +457,34 @@ export function BridgeCard() {
       <div className="mv-card-head">
         <strong>Bridge</strong>
         <div className="mv-seg" role="tablist" aria-label="Direction">
-          <button
-            type="button"
-            data-active={fromSepolia || undefined}
-            onClick={() => setDirection("sepolia_to_minerva")}
-          >
-            Sepolia → Minerva
+          <button type="button" data-active={toMinerva || undefined} onClick={() => setToMinerva(true)}>
+            {remote.name} → Minerva
           </button>
-          <button
-            type="button"
-            data-active={!fromSepolia || undefined}
-            onClick={() => setDirection("minerva_to_sepolia")}
-          >
-            Minerva → Sepolia
+          <button type="button" data-active={!toMinerva || undefined} onClick={() => setToMinerva(false)}>
+            Minerva → {remote.name}
           </button>
         </div>
       </div>
+
+      {remotes.length > 1 ? (
+        <div className="mv-meta">
+          <label htmlFor="mv-remote-chain">Remote chain</label>
+          <select
+            id="mv-remote-chain"
+            className="mv-input"
+            value={remote.key}
+            onChange={(event) => setRemoteKey(event.target.value as RemoteChainKey)}
+            aria-label="Remote chain"
+          >
+            {remotes.map((chain) => (
+              <option key={chain.key} value={chain.key}>
+                {chain.name}
+                {chain.deployed ? "" : " (not deployed)"}
+              </option>
+            ))}
+          </select>
+        </div>
+      ) : null}
 
       {/* YOU SEND */}
       <div className="mv-panel">
@@ -415,20 +504,16 @@ export function BridgeCard() {
         </div>
         <div className="mv-panel-row">
           <span className="mv-sub">
-            {fromSepolia && balance !== undefined
+            {toMinerva && balance !== undefined
               ? `Balance ${toMrv(balance as bigint)} MRV`
-              : " "}
+              : " "}
           </span>
           <span className="mv-chain">● {sendChain}</span>
         </div>
       </div>
 
       <div className="mv-swap">
-        <button
-          type="button"
-          aria-label="Flip direction"
-          onClick={() => setDirection(fromSepolia ? "minerva_to_sepolia" : "sepolia_to_minerva")}
-        >
+        <button type="button" aria-label="Flip direction" onClick={() => setToMinerva((value) => !value)}>
           <ArrowDownUp size={16} />
         </button>
       </div>
@@ -463,7 +548,7 @@ export function BridgeCard() {
       <div className="mv-meta">
         <span>
           Recipient on {recvChain}
-          {!fromSepolia ? " (your Sepolia address)" : " (your Minerva account)"}
+          {!toMinerva ? ` (your ${remote.name} address)` : " (your Minerva account)"}
         </span>
         <span>Rates update in 00:{String(secs).padStart(2, "0")}</span>
       </div>
@@ -475,6 +560,15 @@ export function BridgeCard() {
         aria-label="Recipient address"
         style={{ marginBottom: 12 }}
       />
+
+      <div className="mv-note info">
+        Finality on {sendChain}:{" "}
+        {toMinerva ? remote.finalityDescription : `${CFG.confirmationsMinerva} Minerva confirmations`}
+        {quote ? ` · about ${formatDuration(quote.estimatedTimeSeconds)}` : ""}
+        {toMinerva && remote.rollup
+          ? ". Sequencer confirmations are not trusted; the release waits for the batch to be posted to the parent chain."
+          : ""}
+      </div>
 
       {validation.msg ? <div className="mv-note warn">{validation.msg}</div> : null}
       {txDone ? (
@@ -489,28 +583,27 @@ export function BridgeCard() {
       ) : null}
 
       {/* ACTION */}
-      {!fromSepolia ? (
+      {!toMinerva ? (
         <>
           <div className="mv-note info">
             {minervaAddress ? (
               <>
                 Minerva Wallet connected as{" "}
-                <strong>{truncate(minervaAddress, 6, 4)}</strong>. Sepolia MRV
-                will be released to{" "}
+                <strong>{truncate(minervaAddress, 6, 4)}</strong>. MRV on {remote.name} will be released to{" "}
                 <strong>{recipient ? truncate(recipient, 6, 4) : "your recipient"}</strong>.
               </>
             ) : isConnected ? (
               <>
                 Receiving to your connected wallet{" "}
-                <strong>{truncate(address, 6, 4)}</strong> on Sepolia. Locking
+                <strong>{truncate(address, 6, 4)}</strong> on {remote.name}. Locking
                 native MRV on Minerva uses a post-quantum signature, so it&apos;s
                 signed in <strong>Minerva Wallet</strong> — not your browser wallet.
               </>
             ) : (
               <>
                 Signed in <strong>Minerva Wallet</strong> — Minerva uses
-                post-quantum signatures. Connect a wallet above to auto-fill your
-                Sepolia receiving address.
+                post-quantum signatures. Connect a wallet above to auto-fill your{" "}
+                {remote.name} receiving address.
               </>
             )}
           </div>
@@ -543,14 +636,14 @@ export function BridgeCard() {
                 </button>
               );
             }
-            if (chainId !== sepoliaChainId) {
+            if (chainId !== remoteChainId) {
               return (
                 <button
                   className="mv-action"
                   type="button"
-                  onClick={() => switchChain?.({ chainId: sepoliaChainId })}
+                  onClick={() => switchChain?.({ chainId: remoteChainId })}
                 >
-                  Switch to Sepolia
+                  Switch to {remote.name}
                 </button>
               );
             }
@@ -559,7 +652,7 @@ export function BridgeCard() {
                 className="mv-action"
                 type="button"
                 disabled={!validation.ok || isPending || txMining}
-                onClick={onBridgeSepolia}
+                onClick={onBridgeFromRemote}
               >
                 {isPending || txMining
                   ? "Confirming…"

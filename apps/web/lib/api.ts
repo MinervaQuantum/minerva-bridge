@@ -3,6 +3,8 @@ import {
   quoteBridgeTransfer,
   type BridgeDirection,
   type BridgeMessageStatus,
+  type FinalityRule,
+  type RemoteChainKey,
 } from "@minerva-bridge/bridge-config";
 
 const API_BASE =
@@ -11,6 +13,8 @@ const API_BASE =
 export type LiquiditySnapshot = {
   ethereumMRVAvailable: string;
   sepoliaMRVAvailable: string;
+  /** Available ERC-20 MRV per remote chain key (indexer >= remote-chain support). */
+  remoteMRVAvailable?: Partial<Record<RemoteChainKey, string>>;
   ethereumMRVReserved: string;
   ethereumMRVTotalDeposited: string;
   nativeMRVAvailable: string;
@@ -34,11 +38,38 @@ export type Quote = {
   estimatedTimeSeconds: number;
 };
 
+/** A remote chain as the indexer publishes it (`/bridge/config` and `/bridge/chains`). */
+export type PublicRemoteChain = {
+  key: RemoteChainKey;
+  name: string;
+  chainId: number;
+  testnet: boolean;
+  rollup: { stack: "arbitrum-orbit"; parentChainId: number; parentName: string } | null;
+  explorerUrl: string;
+  directions: { outbound: BridgeDirection; inbound: BridgeDirection };
+  finality: { rule: FinalityRule; description: string; confirmations: number; expectedSeconds: number };
+  blockTimeSeconds: number;
+  contracts: {
+    mrvToken: `0x${string}`;
+    liquidityVault: `0x${string}`;
+    messageRegistry: `0x${string}`;
+    guardianManager: `0x${string}`;
+    feeCollector: `0x${string}`;
+    depositAdapter: `0x${string}`;
+    rewardDistributor: `0x${string}`;
+  };
+  depositEvent: "SepoliaMRVBridgeDeposit" | "MRVBridgeDeposit";
+  deployed: boolean;
+  verifiedOn: string | null;
+};
+
 export type PublicBridgeConfig = {
   chainIds: {
     sepolia: number;
     minerva: number;
   };
+  defaultRemoteChain?: RemoteChainKey;
+  remoteChains?: PublicRemoteChain[];
   assets: {
     sepoliaMRV: `0x${string}`;
     nativeMRV: `0x${string}`;

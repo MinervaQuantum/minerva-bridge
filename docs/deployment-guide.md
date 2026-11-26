@@ -1,6 +1,52 @@
 # Deployment Guide
 
-## Ethereum Testnet
+## Remote chains
+
+One remote chain is deployed at a time with the generic scripts, keyed by `BRIDGE_REMOTE_CHAIN`
+(`sepolia`, `robinhood-testnet`, `robinhood`, `ethereum`). Both scripts refuse to run unless the RPC
+reports the chain id the profile expects.
+
+```sh
+BRIDGE_REMOTE_CHAIN=robinhood-testnet pnpm deploy:remote                      # dry run
+BRIDGE_REMOTE_CHAIN=robinhood-testnet pnpm deploy:remote -- --broadcast       # vault, registry, guardians, fees, rewards
+BRIDGE_REMOTE_CHAIN=robinhood-testnet pnpm deploy:remote-adapter -- --broadcast
+```
+
+Inputs come from `.env.testnet.local` under the `BRIDGE_ROBINHOOD_TESTNET_*` prefix (RPC URL, MRV token,
+and after the first run the deployed addresses); the deployer key is `ETHEREUM_DEPLOYER_PRIVATE_KEY`
+funded with the chain's gas token (Sepolia ETH on the Robinhood testnet, ETH on mainnet). The deposit
+adapter is `MRVBridgeDepositAdapter` and emits `MRVBridgeDeposit`. Deployment records are written to
+`deployments/<key>.json`.
+
+### Robinhood Chain
+
+Robinhood Chain is an Arbitrum Orbit rollup. Testnet: chain id 46630, RPC
+`https://rpc.testnet.chain.robinhood.com`, explorer `https://explorer.testnet.chain.robinhood.com`,
+parent Sepolia. Mainnet: chain id 4663, RPC `https://rpc.mainnet.chain.robinhood.com`, explorer
+`https://robinhoodchain.blockscout.com`, parent Ethereum. Both were checked on 2026-11-26 (Nitro
+v3.13, finalized tag served).
+
+What exists for Robinhood Chain today is the configuration, the contracts and the relayer path; no
+contract has been deployed there and no MRV ERC-20 exists on it. The order of work:
+
+1. Deploy or designate the MRV ERC-20 on the target Robinhood network. On the testnet
+   `BRIDGE_DEPLOY_TEST_MRV=1 pnpm deploy:robinhood-testnet -- --broadcast` deploys `MockMRV`;
+   on mainnet the canonical token is a deliberate, separate decision (supply, minter, bridge
+   accounting) and must be set as `BRIDGE_ROBINHOOD_MRV_TOKEN` before the vault is deployed.
+2. `pnpm deploy:robinhood-testnet -- --broadcast`, then `pnpm deploy:robinhood-testnet-adapter -- --broadcast`.
+3. Register the chain on Minerva: at genesis through `MINERVA_BRIDGE_REMOTE_CHAINS=46630:<mrv>,...`
+   for the installer, or on a running vault with `setRemoteChain(46630, <mrv>)` from the vault owner.
+4. Enable it for the services: `BRIDGE_REMOTE_CHAINS=sepolia,robinhood-testnet`, a relayer key in
+   `BRIDGE_ROBINHOOD_TESTNET_RELAYER_PRIVATE_KEY` holding Sepolia ETH, guardian keys in
+   `BRIDGE_ROBINHOOD_TESTNET_GUARDIAN_PRIVATE_KEYS`.
+5. Rotate the guardian manager from the single deployer guardian to the real guardian set and move
+   ownership to the multisig before any liquidity is seeded.
+
+The relayer treats a Robinhood deposit as final only when the node's `finalized` tag covers it
+(about 20 minutes). Public RPCs cap `eth_getLogs` spans; the relayer scans in
+`BRIDGE_ROBINHOOD_TESTNET_MAX_LOG_RANGE_BLOCKS` chunks (50,000 accepted on 2026-11-26).
+
+## Ethereum Sepolia
 
 The Sepolia liquidity contracts are already deployed:
 
@@ -12,7 +58,7 @@ The Sepolia liquidity contracts are already deployed:
 - Reward distributor: `0x5520e65eC4357D11682f938389E7D36076e4b25D`
 - Sepolia deposit adapter: `0x0bBEF7baBc1b7692a1191Bf6daBFF3D662a6327a`
 
-Do not redeploy these unless a critical incompatibility is discovered. If the adapter has to be redeployed on a fresh testnet, use:
+These predate the generic adapter and emit `SepoliaMRVBridgeDeposit`; the relayer reads that name for the `sepolia` profile. A redeployed Sepolia adapter emits `MRVBridgeDeposit` and the adapter script records that in `BRIDGE_SEPOLIA_DEPOSIT_EVENT`. If the adapter has to be redeployed on a fresh testnet, use:
 
 ```sh
 pnpm deploy:sepolia-adapter
@@ -51,7 +97,7 @@ The Minerva testnet genesis must also seed the PQ bridge guardian with enough na
 MINERVA_BRIDGE_GUARDIAN_GAS_BALANCE_WEI=1000000000000000000000
 ```
 
-Relayers must wait `MINERVA_CONFIRMATIONS` before constructing Sepolia release messages.
+Relayers must wait `MINERVA_CONFIRMATIONS` before constructing remote release messages. The installer registers the remote chains from `MINERVA_BRIDGE_REMOTE_CHAINS` (`<chainId>:<mrv address>`, comma separated, first = default); without it, the Sepolia pair from `SEPOLIA_CHAIN_ID`/`SEPOLIA_MRV_TOKEN` is used.
 
 ## Services
 
@@ -72,7 +118,7 @@ RELAYER_MODE=dry-run pnpm relayer:scan:testnet
 pnpm bridge:e2e:testnet
 ```
 
-Execution mode requires a Sepolia relayer key and Minerva PQ guardian material. The Minerva side submits native releases with `MinervaPQTxV1`; the Sepolia side uses the configured Sepolia relayer key for the testnet liquidity vault role.
+Execution mode requires a relayer key per active remote chain (`BRIDGE_<KEY>_RELAYER_PRIVATE_KEY`, or one shared `BRIDGE_REMOTE_RELAYER_PRIVATE_KEY`; Sepolia also reads `SEPOLIA_RELAYER_PRIVATE_KEY`) and Minerva PQ guardian material. The Minerva side submits native releases with `MinervaPQTxV1`; each remote chain uses its own relayer key for that chain's liquidity vault role. `/bridge/status` on the relayer lists every remote chain with its finality rule and last observed heads.
 
 ```sh
 RELAYER_MODE=execute RELAYER_WATCHERS_ENABLED=1 pnpm relayer:dev

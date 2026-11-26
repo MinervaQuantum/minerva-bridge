@@ -2,15 +2,26 @@ import assert from "node:assert/strict";
 import {
   ZERO_BYTES32,
   defaultBridgeConfig,
+  finalizedBlockFor,
   hashBridgeMessage,
+  remoteChainProfiles,
+  type BridgeConfig,
 } from "@minerva-bridge/bridge-config";
-import { observedMinervaLockEvent, minervaLockMessage, type BridgeEventArgs } from "./events.js";
+import {
+  observedMinervaLockEvent,
+  observedRemoteDepositEvent,
+  minervaLockMessage,
+  remoteDepositMessage,
+  depositEventFor,
+  type BridgeEventArgs,
+} from "./events.js";
 import {
   destinationBridgeMessage,
   encodeMinervaReleaseData,
-  encodeSepoliaReleaseData,
+  encodeRemoteReleaseData,
   executionReadiness,
   loadMinervaPQRelayerKey,
+  remoteForRecord,
 } from "./execution.js";
 import {
   classifyLiquidity,
@@ -20,9 +31,11 @@ import {
   observeBridgeMessage,
   refreshFinality,
   relayerStatus,
+  requiredConfirmations,
   scannerCursorKey,
   updateScannerCursor,
   updateChainHead,
+  usesFinalizedTag,
 } from "./index.js";
 import { hydrateRelayerStore, serializeRelayerStore } from "./persistence.js";
 
@@ -30,6 +43,7 @@ assert.equal(relayerStatus().ok, true);
 assert.equal(relayerStatus().noWMRV, true);
 assert.equal(relayerStatus().directions.length, 2);
 assert.equal(relayerStatus().finality.minervaConfirmations, 50);
+assert.equal(relayerStatus().remoteChains[0].key, "sepolia");
 
 const store = createRelayerStore();
 const observed = observeBridgeMessage(store, {
@@ -88,6 +102,7 @@ const observedEvent = observedMinervaLockEvent({
   logIndex: 4,
 });
 assert.equal(observedEvent.messageHash, eventHash);
+assert.equal(observedEvent.direction, "minerva_to_sepolia");
 assert.equal(observedEvent.message.sourceTxHash, ZERO_BYTES32);
 assert.equal(observedEvent.sourceTxHash, "0x1111111111111111111111111111111111111111111111111111111111111111");
 const observedRecord = observeBridgeMessage(store, {
@@ -106,7 +121,8 @@ const observedRecord = observeBridgeMessage(store, {
   deadline: Number(observedEvent.message.deadline),
 });
 assert.equal(destinationBridgeMessage(observedRecord).recipient, "0x00000000000000000000000000000000000000b2");
-assert.equal(encodeSepoliaReleaseData(observedRecord, []).startsWith("0x"), true);
+assert.equal(encodeRemoteReleaseData(observedRecord, []).startsWith("0x"), true);
+assert.equal(remoteForRecord(observedRecord).key, "sepolia");
 
 const sepoliaToMinervaHash = hashBridgeMessage({
   sourceChainId: defaultBridgeConfig.sepoliaChainId,
@@ -139,6 +155,88 @@ const sepoliaToMinervaRecord = observeBridgeMessage(store, {
 assert.equal(destinationBridgeMessage(sepoliaToMinervaRecord).sourceChainId, defaultBridgeConfig.sepoliaChainId);
 assert.equal(encodeMinervaReleaseData(sepoliaToMinervaRecord).startsWith("0x"), true);
 
+// Robinhood Chain (Arbitrum Orbit) as a second remote chain: deposits there are released on
+// Minerva only once the node's finalized tag covers the deposit block; a block count alone
+// never finalises them. Locks bound for Robinhood carry its chain id and asset.
+{
+  const robinhood = { ...remoteChainProfiles["robinhood-testnet"], mrvToken: "0x00000000000000000000000000000000000000Ad" as const, depositAdapter: "0x00000000000000000000000000000000000000Ae" as const, liquidityVault: "0x00000000000000000000000000000000000000Af" as const, deployed: true };
+  const multi: BridgeConfig = { ...defaultBridgeConfig, remoteChains: [remoteChainProfiles.sepolia, robinhood] };
+  assert.equal(depositEventFor(robinhood).name, "MRVBridgeDeposit");
+  assert.equal(depositEventFor(remoteChainProfiles.sepolia).name, "SepoliaMRVBridgeDeposit");
+
+  const depositArgs: BridgeEventArgs = {
+    messageHash: ZERO_BYTES32,
+    nonce: 7n,
+    sender: "0x00000000000000000000000000000000000000a1",
+    recipient: "0x00000000000000000000000000000000000000b2",
+    amount: 99_700_000_000_000_000_000n,
+    fee: 300_000_000_000_000_000n,
+    sourceChainId: 46630n,
+    destinationChainId: 77137n,
+    deadline: 2_000_000_000n,
+  };
+  const depositMessage = remoteDepositMessage(depositArgs, multi);
+  assert.equal(depositMessage.sourceAsset, robinhood.mrvToken);
+  const depositHash = hashBridgeMessage(depositMessage);
+  const depositEvent = observedRemoteDepositEvent({
+    args: { ...depositArgs, messageHash: depositHash },
+    config: multi,
+    transactionHash: "0x4444444444444444444444444444444444444444444444444444444444444444",
+    blockHash: "0x5555555555555555555555555555555555555555555555555555555555555555",
+    blockNumber: 158_000_000n,
+    logIndex: 0,
+  });
+  assert.equal(depositEvent.direction, "robinhood_testnet_to_minerva");
+  const robinhoodRecord = observeBridgeMessage(store, {
+    messageHash: depositHash,
+    direction: depositEvent.direction,
+    sourceChainId: 46630,
+    destinationChainId: 77137,
+    sourceTxHash: depositEvent.sourceTxHash,
+    encodedSourceTxHash: ZERO_BYTES32,
+    sourceBlockNumber: 158_000_000,
+    sender: depositMessage.sender,
+    recipient: depositMessage.recipient,
+    amount: depositMessage.amount.toString(),
+    fee: depositMessage.fee.toString(),
+    nonce: "7",
+    deadline: 2_000_000_000,
+  });
+  assert.equal(requiredConfirmations(robinhoodRecord.direction, multi), 64);
+  assert.equal(usesFinalizedTag(robinhoodRecord.direction, multi), true);
+  assert.equal(usesFinalizedTag("minerva_to_robinhood_testnet", multi), false);
+  // Plenty of blocks on top, but no finalized tag yet: still waiting.
+  assert.equal(refreshFinality(robinhoodRecord, 158_001_000, multi).status, "WaitingFinality");
+  assert.equal(refreshFinality(robinhoodRecord, 158_001_000, multi, 157_999_999).status, "WaitingFinality");
+  // Finalized tag covers the block: attested.
+  assert.equal(refreshFinality(robinhoodRecord, 158_001_000, multi, 158_000_000).status, "Attested");
+  assert.equal(remoteForRecord(robinhoodRecord, multi).key, "robinhood-testnet");
+  assert.equal(destinationBridgeMessage(robinhoodRecord, multi).sourceAsset, robinhood.mrvToken);
+  assert.equal(encodeMinervaReleaseData(robinhoodRecord, multi).startsWith("0x"), true);
+
+  // The chain-head helper: finalized tag bounded by the confirmation floor; absent tag = nothing final.
+  assert.equal(finalizedBlockFor(robinhood.finality, 158_001_000, 158_000_500), 158_000_500);
+  assert.equal(finalizedBlockFor(robinhood.finality, 158_000_010, 158_000_500), 158_000_010 - 64);
+  assert.equal(finalizedBlockFor(robinhood.finality, 158_001_000), -1);
+  assert.equal(finalizedBlockFor(remoteChainProfiles.sepolia.finality, 1_000), 968);
+
+  // A lock to Robinhood uses Robinhood's asset as the destination asset.
+  const lockArgs = { ...eventArgs, destinationChainId: 46630n, nonce: 9n };
+  const lockMessage = minervaLockMessage({ ...lockArgs, messageHash: ZERO_BYTES32 }, multi);
+  assert.equal(lockMessage.destinationAsset, robinhood.mrvToken);
+  const lockEvent = observedMinervaLockEvent({
+    args: { ...lockArgs, messageHash: hashBridgeMessage(lockMessage) },
+    config: multi,
+    transactionHash: "0x6666666666666666666666666666666666666666666666666666666666666666",
+    blockHash: "0x7777777777777777777777777777777777777777777777777777777777777777",
+    blockNumber: 500n,
+    logIndex: 1,
+  });
+  assert.equal(lockEvent.direction, "minerva_to_robinhood_testnet");
+  // A lock to a chain that is not configured is rejected rather than mis-attributed.
+  assert.throws(() => minervaLockMessage({ ...lockArgs, destinationChainId: 4663n, messageHash: ZERO_BYTES32 }, multi), /not a configured remote chain/);
+}
+
 process.env.MINERVA_RELAYER_PQ_SEED = "0x5151515151515151515151515151515151515151515151515151515151515151";
 const relayerKey = loadMinervaPQRelayerKey();
 process.env.MINERVA_BRIDGE_GUARDIAN_ADDRESS = relayerKey.address;
@@ -146,6 +244,8 @@ process.env.ETHEREUM_DEPLOYER_PRIVATE_KEY = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 const readiness = executionReadiness();
 assert.equal(readiness.canExecute, true);
 assert.equal(readiness.minervaPQRelayerAddress, relayerKey.address);
+assert.equal(readiness.remotes[0].key, "sepolia");
+assert.equal(readiness.remotes[0].configured, true);
 
 const serialized = serializeRelayerStore(store);
 const hydrated = hydrateRelayerStore(createRelayerStore(), serialized);

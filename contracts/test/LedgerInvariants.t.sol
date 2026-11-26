@@ -11,7 +11,7 @@ import "../src/MRVBridgeLiquidityVault.sol";
 import "../src/MinervaBridgeGuardianVerifier.sol";
 import "../src/MinervaBridgeMessageRegistry.sol";
 import "../src/MinervaNativeBridgeVault.sol";
-import "../src/SepoliaMRVBridgeDepositAdapter.sol";
+import "../src/MRVBridgeDepositAdapter.sol";
 
 struct FuzzSelector {
     address addr;
@@ -190,8 +190,12 @@ contract MinervaLedgerHandler is Test {
         address[] memory set = new address[](1);
         set[0] = address(this);
         verifier = new MinervaBridgeGuardianVerifier(address(this), set, 1, MinervaBridgeGuardianVerifier.GuardianMode.DevnetSingle);
+        uint256[] memory remoteChainIds = new uint256[](1);
+        remoteChainIds[0] = SEPOLIA_CHAIN_ID;
+        address[] memory remoteAssets = new address[](1);
+        remoteAssets[0] = SEPOLIA_MRV;
         vault = new MinervaNativeBridgeVault(
-            address(this), registry, verifier, MINERVA_CHAIN_ID, SEPOLIA_CHAIN_ID, SEPOLIA_MRV, 1 ether, 0, 0, 30, 15 minutes
+            address(this), registry, verifier, MINERVA_CHAIN_ID, remoteChainIds, remoteAssets, 1 ether, 0, 0, 30, 15 minutes
         );
         registry.grantRole(registry.VAULT_ROLE(), address(vault));
         actors.push(address(0xA11CE));
@@ -225,7 +229,7 @@ contract MinervaLedgerHandler is Test {
     function confirm(uint256 idx, uint256 lpSeed) external {
         if (locks.length == 0) return;
         bytes32 hash = locks[idx % locks.length];
-        (,, uint256 amount,, uint256 gross,,,, MinervaNativeBridgeVault.LockStatus status) = vault.nativeLocks(hash);
+        (,, uint256 amount,, uint256 gross,,,, MinervaNativeBridgeVault.LockStatus status,) = vault.nativeLocks(hash);
         if (status != MinervaNativeBridgeVault.LockStatus.Locked) return;
         uint256 lpPortion = lpSeed % (amount + 1);
         bytes[] memory none = new bytes[](0);
@@ -237,7 +241,7 @@ contract MinervaLedgerHandler is Test {
     function cancelAndRefund(uint256 idx, uint256 refundNow) external {
         if (locks.length == 0) return;
         bytes32 hash = locks[idx % locks.length];
-        (address sender,,,, uint256 gross,,,, MinervaNativeBridgeVault.LockStatus status) = vault.nativeLocks(hash);
+        (address sender,,,, uint256 gross,,,, MinervaNativeBridgeVault.LockStatus status,) = vault.nativeLocks(hash);
         bytes[] memory none = new bytes[](0);
         if (status == MinervaNativeBridgeVault.LockStatus.Locked) {
             vault.cancelOutbound(hash, none);
@@ -281,7 +285,7 @@ contract AdapterLedgerHandler is Test {
     MockMRV public mrv;
     MRVBridgeLiquidityVault public vault;
     BridgeGuardianManager public guardians;
-    SepoliaMRVBridgeDepositAdapter public adapter;
+    MRVBridgeDepositAdapter public adapter;
 
     address[] public actors;
     bytes32[] public deposits;
@@ -294,7 +298,7 @@ contract AdapterLedgerHandler is Test {
         address[] memory set = new address[](1);
         set[0] = vm.addr(GUARDIAN);
         guardians = new BridgeGuardianManager(address(this), set, 1);
-        adapter = new SepoliaMRVBridgeDepositAdapter(
+        adapter = new MRVBridgeDepositAdapter(
             address(this), mrv, SEPOLIA_CHAIN_ID, MINERVA_CHAIN_ID, address(vault), 1 ether, 0, 0, 30
         );
         adapter.setGuardianManager(address(guardians));
@@ -320,7 +324,7 @@ contract AdapterLedgerHandler is Test {
     function confirm(uint256 idx, uint256 lpSeed) external {
         if (deposits.length == 0) return;
         bytes32 hash = deposits[idx % deposits.length];
-        if (adapter.depositStatus(hash) != SepoliaMRVBridgeDepositAdapter.DepositStatus.Escrowed) return;
+        if (adapter.depositStatus(hash) != MRVBridgeDepositAdapter.DepositStatus.Escrowed) return;
         uint256 lpPortion = lpSeed % (adapter.depositAmount(hash) + 1);
         bytes[] memory sigs = new bytes[](1);
         sigs[0] = guardianSign(GUARDIAN, adapter.executedHashFor(hash, lpPortion));
@@ -331,15 +335,15 @@ contract AdapterLedgerHandler is Test {
     function cancelAndRefund(uint256 idx, uint256 refundNow) external {
         if (deposits.length == 0) return;
         bytes32 hash = deposits[idx % deposits.length];
-        SepoliaMRVBridgeDepositAdapter.DepositStatus status = adapter.depositStatus(hash);
-        if (status == SepoliaMRVBridgeDepositAdapter.DepositStatus.Escrowed) {
+        MRVBridgeDepositAdapter.DepositStatus status = adapter.depositStatus(hash);
+        if (status == MRVBridgeDepositAdapter.DepositStatus.Escrowed) {
             bytes[] memory sigs = new bytes[](1);
             sigs[0] = guardianSign(GUARDIAN, adapter.cancelHashFor(hash));
             adapter.cancelDeposit(hash, sigs);
             cancelled[hash] = true;
-            status = SepoliaMRVBridgeDepositAdapter.DepositStatus.Cancelled;
+            status = MRVBridgeDepositAdapter.DepositStatus.Cancelled;
         }
-        if (status == SepoliaMRVBridgeDepositAdapter.DepositStatus.Cancelled && refundNow % 2 == 0) {
+        if (status == MRVBridgeDepositAdapter.DepositStatus.Cancelled && refundNow % 2 == 0) {
             vm.prank(adapter.depositSender(hash));
             adapter.refundDeposit(hash);
         }
@@ -435,7 +439,7 @@ contract LedgerInvariantsTest is Test {
 
     // Adapter: escrow plus settled equals the balance; no deposit is both executed and cancelled.
     function invariant_adapterLedger() public view {
-        SepoliaMRVBridgeDepositAdapter adapter = adapterHandler.adapter();
+        MRVBridgeDepositAdapter adapter = adapterHandler.adapter();
         assertEq(
             adapterHandler.mrv().balanceOf(address(adapter)),
             adapter.escrowedMRV() + adapter.settledLpMRV() + adapter.settledProtocolMRV()

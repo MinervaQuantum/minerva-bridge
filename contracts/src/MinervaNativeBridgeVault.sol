@@ -8,13 +8,15 @@ import "./MinervaBridgeGuardianVerifier.sol";
 import "./MinervaBridgeMessageRegistry.sol";
 
 /// @title MinervaNativeBridgeVault
-/// @notice Minerva-side bridge vault. Outbound locks can only be refunded after a
-/// guardian-attested cancellation, which guardians issue only once the destination
-/// chain has recorded the message as Expired. Inbound messages expire on-chain
-/// after their deadline plus a margin and can never execute afterwards. There is
-/// no timer-only refund path.
-/// @dev Storage order up to `releasedInboundMessages` is fixed: the genesis
-/// installer writes slots 2..8 directly (registry, verifier, limits, fee, margin).
+/// @notice Minerva-side bridge vault. Native MRV locked here is released as ERC-20 MRV on a
+/// registered remote chain (Sepolia, Robinhood Chain, Ethereum), and deposits on a remote
+/// chain are released as native MRV here. Outbound locks can only be refunded after a
+/// guardian-attested cancellation, which guardians issue only once the destination chain has
+/// recorded the message as Expired. Inbound messages expire on-chain after their deadline plus
+/// a margin and can never execute afterwards. There is no timer-only refund path.
+/// @dev Storage order up to `releasedInboundMessages` is fixed: the genesis installer writes
+/// slots 2..8 directly (registry, verifier, limits, fee, margin), slot 24 (protocol inventory)
+/// and slots 25..27 (remote chains).
 contract MinervaNativeBridgeVault is BridgeAccessControl {
     using BridgeMessageCodec for BridgeMessageCodec.BridgeMessage;
 
@@ -24,8 +26,6 @@ contract MinervaNativeBridgeVault is BridgeAccessControl {
     uint16 public constant BPS_DENOMINATOR = 10_000;
 
     uint256 public immutable minervaChainId;
-    uint256 public immutable sepoliaChainId;
-    address public immutable sepoliaMRV;
 
     MinervaBridgeMessageRegistry public registry; // slot 2
     MinervaBridgeGuardianVerifier public guardianVerifier; // slot 3
@@ -65,7 +65,7 @@ contract MinervaNativeBridgeVault is BridgeAccessControl {
 
     struct NativeLock {
         address sender;
-        address ethereumRecipient;
+        address remoteRecipient;
         uint256 amount;
         uint256 fee;
         uint256 grossAmount;
@@ -73,6 +73,7 @@ contract MinervaNativeBridgeVault is BridgeAccessControl {
         uint256 createdAt;
         uint256 deadline;
         LockStatus status;
+        uint256 destinationChainId;
     }
 
     mapping(bytes32 => NativeLock) public nativeLocks;
@@ -80,19 +81,24 @@ contract MinervaNativeBridgeVault is BridgeAccessControl {
     // Appended after the original layout.
     mapping(bytes32 => bool) public expiredInboundMessages; // slot 21
     uint256 public totalNativeCancelled; // slot 22
-    /// @notice Native coin economically owned by Ethereum-side liquidity providers:
-    /// settled locks whose Ethereum release drew on LP inventory. Slot 23.
+    /// @notice Native coin economically owned by remote-side liquidity providers:
+    /// settled locks whose remote release drew on LP inventory. Slot 23.
     uint256 public lpNativeInventory;
     /// @notice Native coin owned by the protocol (genesis seed, fees, settled locks
     /// whose release drew on protocol inventory). Slot 24; the genesis installer sets it.
     uint256 public protocolNativeInventory;
+    /// @notice ERC-20 MRV address on each registered remote chain (zero = not registered). Slot 25.
+    mapping(uint256 => address) public remoteAssets;
+    uint256[] private _remoteChainIds; // slot 26
+    /// @notice Remote chain used by `lockNativeMRV(address,uint256)`. Slot 27.
+    uint256 public defaultRemoteChainId;
 
     event NativeLiquidityFunded(address indexed sender, uint256 amount);
     event NativeMRVLocked(
         bytes32 indexed messageHash,
         uint256 indexed nonce,
         address indexed sender,
-        address ethereumRecipient,
+        address remoteRecipient,
         uint256 amount,
         uint256 fee,
         uint256 sourceChainId,
@@ -116,6 +122,8 @@ contract MinervaNativeBridgeVault is BridgeAccessControl {
     event BridgeLimitsUpdated(uint256 minBridgeAmount, uint256 maxSingleTransfer, uint256 dailyTransferCap);
     event BridgeFeeUpdated(uint256 bridgeFeeBps);
     event ExpiryMarginUpdated(uint256 expiryMargin);
+    event RemoteChainUpdated(uint256 indexed chainId, address asset);
+    event DefaultRemoteChainUpdated(uint256 indexed chainId);
 
     error BridgePaused();
     error LocksPaused();
@@ -143,14 +151,20 @@ contract MinervaNativeBridgeVault is BridgeAccessControl {
     error MessageNotCancelled();
     error NotMessageSender();
     error NativeTransferFailed();
+    error UnknownRemoteChain();
+    error RemoteChainInUse();
+    error RemoteChainConfigMismatch();
 
+    /// @param initialRemoteChainIds Remote chains to register at construction; the first one is
+    /// the default for `lockNativeMRV(address,uint256)`.
+    /// @param initialRemoteAssets The ERC-20 MRV address on each of those chains, same order.
     constructor(
         address initialOwner,
         MinervaBridgeMessageRegistry initialRegistry,
         MinervaBridgeGuardianVerifier initialGuardianVerifier,
         uint256 initialMinervaChainId,
-        uint256 initialSepoliaChainId,
-        address initialSepoliaMRV,
+        uint256[] memory initialRemoteChainIds,
+        address[] memory initialRemoteAssets,
         uint256 initialMinBridgeAmount,
         uint256 initialMaxSingleTransfer,
         uint256 initialDailyTransferCap,
@@ -159,19 +173,25 @@ contract MinervaNativeBridgeVault is BridgeAccessControl {
     ) BridgeAccessControl(initialOwner) {
         if (address(initialRegistry) == address(0)) revert ZeroAddress();
         if (address(initialGuardianVerifier) == address(0)) revert ZeroAddress();
-        if (initialSepoliaMRV == address(0)) revert ZeroAddress();
         if (initialBridgeFeeBps > BPS_DENOMINATOR) revert InvalidAmount();
+        if (initialRemoteChainIds.length == 0 || initialRemoteChainIds.length != initialRemoteAssets.length) {
+            revert RemoteChainConfigMismatch();
+        }
 
         registry = initialRegistry;
         guardianVerifier = initialGuardianVerifier;
         minervaChainId = initialMinervaChainId;
-        sepoliaChainId = initialSepoliaChainId;
-        sepoliaMRV = initialSepoliaMRV;
         minBridgeAmount = initialMinBridgeAmount;
         maxSingleTransfer = initialMaxSingleTransfer;
         dailyTransferCap = initialDailyTransferCap;
         bridgeFeeBps = initialBridgeFeeBps;
         expiryMargin = initialExpiryMargin;
+
+        for (uint256 i = 0; i < initialRemoteChainIds.length; i++) {
+            _setRemoteChain(initialRemoteChainIds[i], initialRemoteAssets[i]);
+        }
+        defaultRemoteChainId = initialRemoteChainIds[0];
+        emit DefaultRemoteChainUpdated(initialRemoteChainIds[0]);
     }
 
     receive() external payable {
@@ -188,9 +208,24 @@ contract MinervaNativeBridgeVault is BridgeAccessControl {
 
     // ---------------------------------------------------------------- outbound
 
-    function lockNativeMRV(address ethereumRecipient, uint256 deadline) external payable returns (bytes32 messageHash) {
+    /// @notice Locks native MRV for release on the default remote chain.
+    function lockNativeMRV(address remoteRecipient, uint256 deadline) external payable returns (bytes32 messageHash) {
+        return _lock(defaultRemoteChainId, remoteRecipient, deadline);
+    }
+
+    /// @notice Locks native MRV for release on `destinationChainId`, which must be registered.
+    function lockNativeMRVTo(uint256 destinationChainId, address remoteRecipient, uint256 deadline)
+        external
+        payable
+        returns (bytes32 messageHash)
+    {
+        return _lock(destinationChainId, remoteRecipient, deadline);
+    }
+
+    function _lock(uint256 destinationChainId, address remoteRecipient, uint256 deadline) internal returns (bytes32 messageHash) {
         _requireLockOpen();
-        if (ethereumRecipient == address(0)) revert InvalidRecipient();
+        if (remoteAssets[destinationChainId] == address(0)) revert UnknownRemoteChain();
+        if (remoteRecipient == address(0)) revert InvalidRecipient();
         if (deadline <= block.timestamp) revert InvalidDeadline();
         if (msg.value == 0) revert InvalidAmount();
 
@@ -200,61 +235,74 @@ contract MinervaNativeBridgeVault is BridgeAccessControl {
         _checkTransferCaps(amount, true);
 
         uint256 nonce = registry.allocateOutboundNonce();
-        BridgeMessageCodec.BridgeMessage memory message = BridgeMessageCodec.BridgeMessage({
+        messageHash = _outboundMessage(destinationChainId, remoteRecipient, amount, fee, nonce, deadline).hash();
+        _storeLock(messageHash, destinationChainId, remoteRecipient, amount, fee, nonce, deadline);
+
+        outstandingRefundLiability += msg.value;
+        totalNativeLocked += amount;
+        totalFeesLocked += fee;
+        registry.createOutboundMessage(messageHash, msg.sender, amount);
+    }
+
+    function _outboundMessage(
+        uint256 destinationChainId,
+        address remoteRecipient,
+        uint256 amount,
+        uint256 fee,
+        uint256 nonce,
+        uint256 deadline
+    ) internal view returns (BridgeMessageCodec.BridgeMessage memory) {
+        return BridgeMessageCodec.BridgeMessage({
             sourceChainId: minervaChainId,
-            destinationChainId: sepoliaChainId,
+            destinationChainId: destinationChainId,
             sourceAsset: BridgeMessageCodec.NATIVE_MRV_ASSET,
-            destinationAsset: sepoliaMRV,
+            destinationAsset: remoteAssets[destinationChainId],
             sender: msg.sender,
-            recipient: ethereumRecipient,
+            recipient: remoteRecipient,
             amount: amount,
             fee: fee,
             nonce: nonce,
             deadline: deadline,
             sourceTxHash: bytes32(0)
         });
-        messageHash = message.hash();
+    }
 
-        nativeLocks[messageHash] = NativeLock({
-            sender: msg.sender,
-            ethereumRecipient: ethereumRecipient,
-            amount: amount,
-            fee: fee,
-            grossAmount: msg.value,
-            nonce: nonce,
-            createdAt: block.timestamp,
-            deadline: deadline,
-            status: LockStatus.Locked
-        });
-
-        outstandingRefundLiability += msg.value;
-        totalNativeLocked += amount;
-        totalFeesLocked += fee;
-        registry.createOutboundMessage(messageHash, msg.sender, amount);
+    function _storeLock(
+        bytes32 messageHash,
+        uint256 destinationChainId,
+        address remoteRecipient,
+        uint256 amount,
+        uint256 fee,
+        uint256 nonce,
+        uint256 deadline
+    ) internal {
+        NativeLock storage nativeLock = nativeLocks[messageHash];
+        nativeLock.sender = msg.sender;
+        nativeLock.remoteRecipient = remoteRecipient;
+        nativeLock.amount = amount;
+        nativeLock.fee = fee;
+        nativeLock.grossAmount = msg.value;
+        nativeLock.nonce = nonce;
+        nativeLock.createdAt = block.timestamp;
+        nativeLock.deadline = deadline;
+        nativeLock.status = LockStatus.Locked;
+        nativeLock.destinationChainId = destinationChainId;
 
         emit NativeMRVLocked(
-            messageHash,
-            nonce,
-            msg.sender,
-            ethereumRecipient,
-            amount,
-            fee,
-            minervaChainId,
-            sepoliaChainId,
-            deadline
+            messageHash, nonce, msg.sender, remoteRecipient, amount, fee, minervaChainId, destinationChainId, deadline
         );
     }
 
-    /// @notice Settles an executed outbound lock with guardian evidence of the Ethereum
-    /// release. `lpPortion` is the part of the released amount that Ethereum drew from
-    /// LP-owned inventory; the same portion of the escrow becomes LP-owned native
+    /// @notice Settles an executed outbound lock with guardian evidence of the remote
+    /// release. `lpPortion` is the part of the released amount that the remote chain drew
+    /// from LP-owned inventory; the same portion of the escrow becomes LP-owned native
     /// inventory here, the rest (including the fee) becomes protocol inventory. Anyone
     /// may submit the attestation.
     function confirmOutboundExecuted(bytes32 messageHash, uint256 lpPortion, bytes[] calldata guardianAttestations) external {
         NativeLock storage nativeLock = nativeLocks[messageHash];
         if (nativeLock.status != LockStatus.Locked) revert MessageNotLocked();
         if (lpPortion > nativeLock.amount) revert InvalidLpPortion();
-        bytes32 attested = BridgeAttestations.executedHash(messageHash, sepoliaChainId, lpPortion);
+        bytes32 attested = BridgeAttestations.executedHash(messageHash, nativeLock.destinationChainId, lpPortion);
         if (!guardianVerifier.verifyAttestation(attested, guardianAttestations, msg.sender)) {
             revert InvalidGuardianAttestation();
         }
@@ -273,7 +321,7 @@ contract MinervaNativeBridgeVault is BridgeAccessControl {
     function cancelOutbound(bytes32 messageHash, bytes[] calldata guardianAttestations) external {
         NativeLock storage nativeLock = nativeLocks[messageHash];
         if (nativeLock.status != LockStatus.Locked) revert MessageNotLocked();
-        bytes32 attested = BridgeAttestations.cancelHash(messageHash, sepoliaChainId);
+        bytes32 attested = BridgeAttestations.cancelHash(messageHash, nativeLock.destinationChainId);
         if (!guardianVerifier.verifyAttestation(attested, guardianAttestations, msg.sender)) {
             revert InvalidGuardianAttestation();
         }
@@ -367,8 +415,19 @@ contract MinervaNativeBridgeVault is BridgeAccessControl {
         return (lpNativeInventory, protocolNativeInventory, outstandingRefundLiability, address(this).balance);
     }
 
+    /// @notice Registered remote chain ids, in registration order.
+    function remoteChainIds() external view returns (uint256[] memory) {
+        return _remoteChainIds;
+    }
+
+    function isRemoteChain(uint256 chainId) public view returns (bool) {
+        return remoteAssets[chainId] != address(0);
+    }
+
     function executedHashFor(bytes32 messageHash, uint256 lpPortion) external view returns (bytes32) {
-        return BridgeAttestations.executedHash(messageHash, sepoliaChainId, lpPortion);
+        NativeLock storage nativeLock = nativeLocks[messageHash];
+        if (nativeLock.status == LockStatus.Unknown) revert MessageNotLocked();
+        return BridgeAttestations.executedHash(messageHash, nativeLock.destinationChainId, lpPortion);
     }
 
     function bridgeMessageForLock(bytes32 messageHash)
@@ -380,11 +439,11 @@ contract MinervaNativeBridgeVault is BridgeAccessControl {
         if (nativeLock.status == LockStatus.Unknown) revert MessageNotLocked();
         message = BridgeMessageCodec.BridgeMessage({
             sourceChainId: minervaChainId,
-            destinationChainId: sepoliaChainId,
+            destinationChainId: nativeLock.destinationChainId,
             sourceAsset: BridgeMessageCodec.NATIVE_MRV_ASSET,
-            destinationAsset: sepoliaMRV,
+            destinationAsset: remoteAssets[nativeLock.destinationChainId],
             sender: nativeLock.sender,
-            recipient: nativeLock.ethereumRecipient,
+            recipient: nativeLock.remoteRecipient,
             amount: nativeLock.amount,
             fee: nativeLock.fee,
             nonce: nativeLock.nonce,
@@ -394,10 +453,40 @@ contract MinervaNativeBridgeVault is BridgeAccessControl {
     }
 
     function cancelHashFor(bytes32 messageHash) external view returns (bytes32) {
-        return BridgeAttestations.cancelHash(messageHash, sepoliaChainId);
+        NativeLock storage nativeLock = nativeLocks[messageHash];
+        if (nativeLock.status == LockStatus.Unknown) revert MessageNotLocked();
+        return BridgeAttestations.cancelHash(messageHash, nativeLock.destinationChainId);
     }
 
     // ------------------------------------------------------------------- admin
+
+    /// @notice Registers or updates the ERC-20 MRV address for a remote chain. Passing the
+    /// zero address removes the chain; the default remote chain cannot be removed. Locks
+    /// already in flight keep the chain id and asset recorded in their message hash.
+    function setRemoteChain(uint256 chainId, address asset) external onlyOwner {
+        if (asset == address(0)) {
+            if (chainId == defaultRemoteChainId) revert RemoteChainInUse();
+            if (remoteAssets[chainId] == address(0)) revert UnknownRemoteChain();
+            delete remoteAssets[chainId];
+            uint256 length = _remoteChainIds.length;
+            for (uint256 i = 0; i < length; i++) {
+                if (_remoteChainIds[i] == chainId) {
+                    _remoteChainIds[i] = _remoteChainIds[length - 1];
+                    _remoteChainIds.pop();
+                    break;
+                }
+            }
+            emit RemoteChainUpdated(chainId, address(0));
+            return;
+        }
+        _setRemoteChain(chainId, asset);
+    }
+
+    function setDefaultRemoteChain(uint256 chainId) external onlyOwner {
+        if (remoteAssets[chainId] == address(0)) revert UnknownRemoteChain();
+        defaultRemoteChainId = chainId;
+        emit DefaultRemoteChainUpdated(chainId);
+    }
 
     function setPauseState(
         bool newGlobalPaused,
@@ -441,6 +530,14 @@ contract MinervaNativeBridgeVault is BridgeAccessControl {
 
     // ---------------------------------------------------------------- internal
 
+    function _setRemoteChain(uint256 chainId, address asset) internal {
+        if (chainId == 0 || chainId == minervaChainId) revert InvalidDestinationChain();
+        if (asset == address(0)) revert ZeroAddress();
+        if (remoteAssets[chainId] == address(0)) _remoteChainIds.push(chainId);
+        remoteAssets[chainId] = asset;
+        emit RemoteChainUpdated(chainId, asset);
+    }
+
     function _requireLockOpen() internal view {
         if (globalPaused) revert BridgePaused();
         if (refundOnlyMode) revert RefundOnlyMode();
@@ -454,9 +551,10 @@ contract MinervaNativeBridgeVault is BridgeAccessControl {
     }
 
     function _validateInboundMessage(BridgeMessageCodec.BridgeMessage calldata message) internal view {
-        if (message.sourceChainId != sepoliaChainId) revert InvalidSourceChain();
+        address sourceAsset = remoteAssets[message.sourceChainId];
+        if (sourceAsset == address(0)) revert InvalidSourceChain();
         if (message.destinationChainId != minervaChainId) revert InvalidDestinationChain();
-        if (message.sourceAsset != sepoliaMRV) revert InvalidSourceAsset();
+        if (message.sourceAsset != sourceAsset) revert InvalidSourceAsset();
         if (message.destinationAsset != BridgeMessageCodec.NATIVE_MRV_ASSET) revert InvalidDestinationAsset();
         if (message.recipient == address(0)) revert InvalidRecipient();
         if (message.amount == 0) revert InvalidAmount();

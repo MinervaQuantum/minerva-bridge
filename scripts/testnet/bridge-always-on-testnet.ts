@@ -64,7 +64,7 @@ const sepoliaAdapterAbi = parseAbi([
 ]);
 
 const nativeVaultAbi = parseAbi([
-  "function lockNativeMRV(address ethereumRecipient,uint256 deadline) payable returns (bytes32)",
+  "function lockNativeMRV(address remoteRecipient,uint256 deadline) payable returns (bytes32)",
 ]);
 
 function loadEnvFile(filePath: string): void {

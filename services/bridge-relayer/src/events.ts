@@ -1,21 +1,35 @@
 import {
   hashBridgeMessage,
+  inboundDirection,
+  outboundDirection,
+  remoteChainById,
   NATIVE_MRV_ASSET_ID,
   ZERO_BYTES32,
   type BridgeConfig,
   type BridgeDirection,
   type BridgeMessage,
   type HexAddress,
+  type RemoteChainConfig,
 } from "@minerva-bridge/bridge-config";
 import { getAddress, parseAbiItem, type Hex } from "viem";
 
 export const minervaNativeLockedEvent = parseAbiItem(
-  "event NativeMRVLocked(bytes32 indexed messageHash,uint256 indexed nonce,address indexed sender,address ethereumRecipient,uint256 amount,uint256 fee,uint256 sourceChainId,uint256 destinationChainId,uint256 deadline)",
+  "event NativeMRVLocked(bytes32 indexed messageHash,uint256 indexed nonce,address indexed sender,address remoteRecipient,uint256 amount,uint256 fee,uint256 sourceChainId,uint256 destinationChainId,uint256 deadline)",
 );
 
+/** Deposit event of the generic MRVBridgeDepositAdapter (Robinhood Chain, new Sepolia deployments). */
+export const remoteDepositEvent = parseAbiItem(
+  "event MRVBridgeDeposit(bytes32 indexed messageHash,uint256 indexed nonce,address indexed sender,address minervaRecipient,uint256 amount,uint256 fee,uint256 sourceChainId,uint256 destinationChainId,uint256 deadline)",
+);
+
+/** Deposit event of the first Sepolia adapter; same layout, older name. */
 export const sepoliaDepositEvent = parseAbiItem(
   "event SepoliaMRVBridgeDeposit(bytes32 indexed messageHash,uint256 indexed nonce,address indexed sender,address minervaRecipient,uint256 amount,uint256 fee,uint256 sourceChainId,uint256 destinationChainId,uint256 deadline)",
 );
+
+export function depositEventFor(remote: Pick<RemoteChainConfig, "depositEvent">) {
+  return remote.depositEvent === "SepoliaMRVBridgeDeposit" ? sepoliaDepositEvent : remoteDepositEvent;
+}
 
 export interface BridgeEventArgs {
   messageHash: Hex;
@@ -50,12 +64,20 @@ function assertExpectedHash(messageHash: Hex, message: BridgeMessage): void {
   }
 }
 
+function requireRemote(config: BridgeConfig, chainId: bigint, role: string): RemoteChainConfig {
+  const remote = remoteChainById(config, chainId);
+  if (!remote) throw new Error(`bridge event names ${role} chain ${chainId}, which is not a configured remote chain`);
+  return remote;
+}
+
+/** Message for a Minerva lock; the destination asset is the MRV token of the event's destination chain. */
 export function minervaLockMessage(args: BridgeEventArgs, config: BridgeConfig): BridgeMessage {
+  const remote = requireRemote(config, args.destinationChainId, "destination");
   return {
     sourceChainId: args.sourceChainId,
     destinationChainId: args.destinationChainId,
     sourceAsset: NATIVE_MRV_ASSET_ID,
-    destinationAsset: config.sepoliaMrvToken,
+    destinationAsset: remote.mrvToken,
     sender: normalizeAddress(args.sender),
     recipient: normalizeAddress(args.recipient),
     amount: args.amount,
@@ -66,11 +88,13 @@ export function minervaLockMessage(args: BridgeEventArgs, config: BridgeConfig):
   };
 }
 
-export function sepoliaDepositMessage(args: BridgeEventArgs, config: BridgeConfig): BridgeMessage {
+/** Message for a deposit on a remote chain; the source asset is that chain's MRV token. */
+export function remoteDepositMessage(args: BridgeEventArgs, config: BridgeConfig): BridgeMessage {
+  const remote = requireRemote(config, args.sourceChainId, "source");
   return {
     sourceChainId: args.sourceChainId,
     destinationChainId: args.destinationChainId,
-    sourceAsset: config.sepoliaMrvToken,
+    sourceAsset: remote.mrvToken,
     destinationAsset: NATIVE_MRV_ASSET_ID,
     sender: normalizeAddress(args.sender),
     recipient: normalizeAddress(args.recipient),
@@ -82,18 +106,22 @@ export function sepoliaDepositMessage(args: BridgeEventArgs, config: BridgeConfi
   };
 }
 
-export function observedMinervaLockEvent(params: {
-  args: BridgeEventArgs;
-  config: BridgeConfig;
+/** @deprecated Use remoteDepositMessage; kept for the single-chain callers. */
+export const sepoliaDepositMessage = remoteDepositMessage;
+
+interface LogPosition {
   transactionHash: Hex;
   blockHash: Hex;
   blockNumber: bigint;
   logIndex: number;
-}): ObservedBridgeEvent {
+}
+
+export function observedMinervaLockEvent(params: { args: BridgeEventArgs; config: BridgeConfig } & LogPosition): ObservedBridgeEvent {
   const message = minervaLockMessage(params.args, params.config);
   assertExpectedHash(params.args.messageHash, message);
+  const remote = requireRemote(params.config, params.args.destinationChainId, "destination");
   return {
-    direction: "minerva_to_sepolia",
+    direction: outboundDirection(remote),
     messageHash: params.args.messageHash,
     message,
     sourceTxHash: params.transactionHash,
@@ -103,18 +131,12 @@ export function observedMinervaLockEvent(params: {
   };
 }
 
-export function observedSepoliaDepositEvent(params: {
-  args: BridgeEventArgs;
-  config: BridgeConfig;
-  transactionHash: Hex;
-  blockHash: Hex;
-  blockNumber: bigint;
-  logIndex: number;
-}): ObservedBridgeEvent {
-  const message = sepoliaDepositMessage(params.args, params.config);
+export function observedRemoteDepositEvent(params: { args: BridgeEventArgs; config: BridgeConfig } & LogPosition): ObservedBridgeEvent {
+  const message = remoteDepositMessage(params.args, params.config);
   assertExpectedHash(params.args.messageHash, message);
+  const remote = requireRemote(params.config, params.args.sourceChainId, "source");
   return {
-    direction: "sepolia_to_minerva",
+    direction: inboundDirection(remote),
     messageHash: params.args.messageHash,
     message,
     sourceTxHash: params.transactionHash,
@@ -123,3 +145,6 @@ export function observedSepoliaDepositEvent(params: {
     sourceLogIndex: params.logIndex,
   };
 }
+
+/** @deprecated Use observedRemoteDepositEvent. */
+export const observedSepoliaDepositEvent = observedRemoteDepositEvent;

@@ -1,6 +1,13 @@
 import http from "node:http";
 import {
+  confirmationsForQuote,
+  defaultRemoteChain,
+  describeFinality,
   getBridgeConfigFromEnv,
+  inboundDirection,
+  isMinervaOutbound,
+  outboundDirection,
+  remoteChainForDirection,
   type BridgeConfig,
   type BridgeDirection,
   type BridgeMessageStatus,
@@ -62,8 +69,22 @@ export function createRelayerStore(): RelayerStore {
 
 export const relayerStore = loadRelayerStore(stateFile, createRelayerStore());
 
+/**
+ * Confirmations a source event needs before the relayer acts on it. Minerva locks use the
+ * Minerva PoW confirmation count; remote deposits use their chain's rule (a block count on
+ * Sepolia and Ethereum, the node's finalized tag plus a floor on Arbitrum Orbit chains).
+ */
 export function requiredConfirmations(direction: BridgeDirection, bridgeConfig: BridgeConfig = config): number {
-  return direction === "minerva_to_sepolia" ? bridgeConfig.confirmationsMinerva : bridgeConfig.confirmationsSepolia;
+  if (isMinervaOutbound(direction)) return bridgeConfig.confirmationsMinerva;
+  const remote = remoteChainForDirection(bridgeConfig, direction) ?? defaultRemoteChain(bridgeConfig);
+  return confirmationsForQuote(remote.finality);
+}
+
+/** Whether the source chain's finality rule is the finalized tag rather than a block count. */
+export function usesFinalizedTag(direction: BridgeDirection, bridgeConfig: BridgeConfig = config): boolean {
+  if (isMinervaOutbound(direction)) return false;
+  const remote = remoteChainForDirection(bridgeConfig, direction);
+  return remote?.finality.kind === "finalized-tag";
 }
 
 export function confirmationCount(latestBlock: number, sourceBlockNumber: number): number {
@@ -119,13 +140,22 @@ export function updateChainHead(store: RelayerStore, chainId: number, latestBloc
   });
 }
 
+/**
+ * Updates a record's finality from the source chain head. `finalizedBlock` is the newest block
+ * the chain's rule accepts as final (see `finalizedBlockFor`); for finalized-tag chains it is
+ * required and the confirmation count alone never suffices.
+ */
 export function refreshFinality(
   record: BridgeMessageRecord,
   latestBlock: number,
   bridgeConfig: BridgeConfig = config,
+  finalizedBlock?: number,
 ): BridgeMessageRecord {
   const confirmations = confirmationCount(latestBlock, record.sourceBlockNumber);
-  if (confirmations >= requiredConfirmations(record.direction, bridgeConfig)) {
+  const enoughConfirmations = confirmations >= requiredConfirmations(record.direction, bridgeConfig);
+  const tagRequired = usesFinalizedTag(record.direction, bridgeConfig);
+  const tagSatisfied = finalizedBlock !== undefined && record.sourceBlockNumber <= finalizedBlock;
+  if (enoughConfirmations && (!tagRequired || tagSatisfied)) {
     record.sourceFinalized = true;
     if (record.status === "Observed" || record.status === "WaitingFinality") record.status = "Attested";
   } else if (record.status === "Observed") {
@@ -232,10 +262,20 @@ export function relayerStatus() {
     ok: true,
     service: "bridge-relayer",
     mode: relayerMode,
-    directions: ["minerva-to-ethereum", "ethereum-to-minerva"],
+    directions: config.remoteChains.flatMap((remote) => [outboundDirection(remote), inboundDirection(remote)]),
+    remoteChains: config.remoteChains.map((remote) => ({
+      key: remote.key,
+      name: remote.name,
+      chainId: remote.chainId,
+      rollup: remote.rollup ?? null,
+      deployed: remote.deployed,
+      finality: describeFinality(remote.finality),
+      head: relayerStore.chainHeads.get(remote.chainId) ?? null,
+    })),
     finality: {
       sepoliaConfirmations: config.confirmationsSepolia,
       minervaConfirmations: config.confirmationsMinerva,
+      remotes: Object.fromEntries(config.remoteChains.map((remote) => [remote.key, remote.finality])),
     },
     guardianMode: config.guardianMode,
     idempotency: "message-hash keyed jobs",

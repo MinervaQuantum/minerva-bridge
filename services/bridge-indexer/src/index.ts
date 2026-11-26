@@ -1,11 +1,19 @@
 import http from "node:http";
 import {
   NATIVE_MRV_ASSET_ID,
+  confirmationsForQuote,
+  defaultRemoteChain,
+  describeFinality,
   feeBpsForUtilization,
   getBridgeConfigFromEnv,
+  inboundDirection,
+  isMinervaOutbound,
+  outboundDirection,
   quoteBridgeTransfer,
-  sepoliaDeploymentAddresses,
+  remoteChainById,
+  remoteChainForDirection,
   type BridgeDirection,
+  type RemoteChainConfig,
 } from "@minerva-bridge/bridge-config";
 
 const config = getBridgeConfigFromEnv();
@@ -17,6 +25,7 @@ export function bridgeLiquiditySnapshot() {
   return {
     ethereumMRVAvailable,
     sepoliaMRVAvailable: ethereumMRVAvailable,
+    remoteMRVAvailable: Object.fromEntries(config.remoteChains.map((remote) => [remote.key, remote.deployed ? ethereumMRVAvailable : "0"])),
     ethereumMRVReserved: "100000000000000000000000",
     ethereumMRVTotalDeposited: "3000000000000000000000000",
     nativeMRVAvailable: "1800000000000000000000000",
@@ -54,23 +63,57 @@ export function currentEpochSnapshot() {
   };
 }
 
+/** Public view of a remote chain: everything a wallet or front end needs, no RPC secrets. */
+export function remoteChainSnapshot(remote: RemoteChainConfig) {
+  return {
+    key: remote.key,
+    name: remote.name,
+    chainId: remote.chainId,
+    testnet: remote.testnet,
+    rollup: remote.rollup ?? null,
+    explorerUrl: remote.explorerUrl,
+    directions: { outbound: outboundDirection(remote), inbound: inboundDirection(remote) },
+    finality: {
+      rule: remote.finality,
+      description: describeFinality(remote.finality),
+      confirmations: confirmationsForQuote(remote.finality),
+      expectedSeconds: remote.expectedFinalitySeconds,
+    },
+    blockTimeSeconds: remote.blockTimeSeconds,
+    contracts: {
+      mrvToken: remote.mrvToken,
+      liquidityVault: remote.liquidityVault,
+      messageRegistry: remote.messageRegistry,
+      guardianManager: remote.guardianManager,
+      feeCollector: remote.feeCollector,
+      depositAdapter: remote.depositAdapter,
+      rewardDistributor: remote.rewardDistributor,
+    },
+    depositEvent: remote.depositEvent,
+    deployed: remote.deployed,
+    verifiedOn: remote.verifiedOn ?? null,
+  };
+}
+
 export function bridgeConfigSnapshot() {
+  const primary = defaultRemoteChain(config);
   return {
     chainIds: {
-      sepolia: config.sepoliaChainId,
+      sepolia: primary.chainId,
       minerva: config.minervaChainId,
     },
     assets: {
-      sepoliaMRV: config.sepoliaMrvToken,
+      sepoliaMRV: primary.mrvToken,
       nativeMRV: NATIVE_MRV_ASSET_ID,
     },
+    // Single-chain view kept for existing clients; it describes the default remote chain.
     sepolia: {
-      mrvToken: sepoliaDeploymentAddresses.mrvToken,
-      liquidityVault: config.sepoliaLiquidityVault,
-      messageRegistry: config.sepoliaMessageRegistry,
-      guardianManager: config.sepoliaGuardianManager,
-      feeCollector: config.sepoliaFeeCollector,
-      depositAdapter: config.sepoliaDepositAdapter,
+      mrvToken: primary.mrvToken,
+      liquidityVault: primary.liquidityVault,
+      messageRegistry: primary.messageRegistry,
+      guardianManager: primary.guardianManager,
+      feeCollector: primary.feeCollector,
+      depositAdapter: primary.depositAdapter,
     },
     minerva: {
       nativeBridgeVault: config.minervaNativeBridgeVault,
@@ -78,23 +121,26 @@ export function bridgeConfigSnapshot() {
       guardianVerifier: config.minervaGuardianVerifier,
     },
     finality: {
-      sepoliaConfirmations: config.confirmationsSepolia,
+      sepoliaConfirmations: confirmationsForQuote(primary.finality),
       minervaConfirmations: config.confirmationsMinerva,
     },
     fees: {
       bridgeFeeBps: config.bridgeFeeBps,
       minBridgeAmountWei: config.minBridgeAmountWei,
     },
+    defaultRemoteChain: primary.key,
+    remoteChains: config.remoteChains.map(remoteChainSnapshot),
     noWMRV: true,
   };
 }
 
 export function bridgeMessageSnapshot(messageHash: string) {
+  const primary = defaultRemoteChain(config);
   return {
     messageHash,
-    direction: "minerva_to_sepolia",
+    direction: outboundDirection(primary),
     sourceChainId: config.minervaChainId,
-    destinationChainId: config.sepoliaChainId,
+    destinationChainId: primary.chainId,
     sourceTxHash: null,
     destinationTxHash: null,
     sender: null,
@@ -119,13 +165,17 @@ export function bridgeMessageSnapshot(messageHash: string) {
 }
 
 export function finalitySnapshot(chainId: number, txHash: string) {
+  const remote = remoteChainById(config, chainId);
   const requiredConfirmations =
-    chainId === config.minervaChainId ? config.confirmationsMinerva : config.confirmationsSepolia;
+    chainId === config.minervaChainId
+      ? config.confirmationsMinerva
+      : confirmationsForQuote((remote ?? defaultRemoteChain(config)).finality);
   return {
     chainId,
     txHash,
     confirmations: 0,
     requiredConfirmations,
+    finalityRule: remote ? describeFinality(remote.finality) : `${config.confirmationsMinerva} Minerva confirmations`,
     finalized: false,
     reorgAware: true,
   };
@@ -137,11 +187,28 @@ function json(response: http.ServerResponse, status: number, payload: unknown) {
 }
 
 function route(pathname: string) {
-  if (pathname === "/health") return { ok: true, service: "bridge-indexer", chainIds: { ethereum: config.ethereumChainId, minerva: config.minervaChainId } };
+  if (pathname === "/health") {
+    return {
+      ok: true,
+      service: "bridge-indexer",
+      chainIds: { ethereum: config.ethereumChainId, minerva: config.minervaChainId, remotes: config.remoteChains.map((remote) => remote.chainId) },
+    };
+  }
   if (pathname === "/bridge/config") return bridgeConfigSnapshot();
+  if (pathname === "/bridge/chains") return { minervaChainId: config.minervaChainId, defaultRemoteChain: config.defaultRemoteChainKey, remoteChains: config.remoteChains.map(remoteChainSnapshot) };
   if (pathname === "/bridge/liquidity") return bridgeLiquiditySnapshot();
   if (pathname === "/bridge/fees") return { baseFeeBps: config.bridgeFeeBps, dynamicTiers: "configured", currentFeeBps: bridgeLiquiditySnapshot().currentBridgeFeeBps };
-  if (pathname === "/bridge/status") return { online: true, finality: { ethereum: config.confirmationsEthereum, minerva: config.confirmationsMinerva }, noWMRV: true };
+  if (pathname === "/bridge/status") {
+    return {
+      online: true,
+      finality: {
+        ethereum: config.confirmationsEthereum,
+        minerva: config.confirmationsMinerva,
+        remotes: Object.fromEntries(config.remoteChains.map((remote) => [remote.key, describeFinality(remote.finality)])),
+      },
+      noWMRV: true,
+    };
+  }
   if (pathname.startsWith("/bridge/messages/")) return bridgeMessageSnapshot(pathname.split("/").pop() ?? "");
   if (pathname.startsWith("/bridge/finality/")) {
     const parts = pathname.split("/");
@@ -155,22 +222,26 @@ function route(pathname: string) {
   return undefined;
 }
 
+function quote(url: URL) {
+  const direction = (url.searchParams.get("direction") ?? outboundDirection(defaultRemoteChain(config))) as BridgeDirection;
+  const remote = remoteChainForDirection(config, direction);
+  if (!remote) return { error: `unknown direction ${direction}`, directions: config.remoteChains.flatMap((chain) => [outboundDirection(chain), inboundDirection(chain)]) };
+  const liquidity = bridgeLiquiditySnapshot();
+  const availableLiquidityWei = isMinervaOutbound(direction)
+    ? liquidity.remoteMRVAvailable[remote.key] ?? "0"
+    : liquidity.nativeMRVAvailable;
+  return quoteBridgeTransfer({ direction, amountWei: url.searchParams.get("amount") ?? "0", availableLiquidityWei, config });
+}
+
 export function createServer() {
   return http.createServer((request, response) => {
     const url = new URL(request.url ?? "/", `http://${request.headers.host ?? "127.0.0.1"}`);
-    const payload = url.pathname === "/bridge/quote"
-      ? quoteBridgeTransfer({
-          direction: (url.searchParams.get("direction") ?? "minerva_to_sepolia") as BridgeDirection,
-          amountWei: url.searchParams.get("amount") ?? "0",
-          availableLiquidityWei: bridgeLiquiditySnapshot().sepoliaMRVAvailable,
-          config,
-        })
-      : route(url.pathname);
+    const payload = url.pathname === "/bridge/quote" ? quote(url) : route(url.pathname);
     if (payload === undefined) {
       json(response, 404, { error: "not found" });
       return;
     }
-    json(response, 200, payload);
+    json(response, "error" in (payload as object) ? 400 : 200, payload);
   });
 }
 

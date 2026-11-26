@@ -3,12 +3,24 @@ import {
   BRIDGE_MESSAGE_DOMAIN,
   DEFAULT_EPOCH_LENGTH_SECONDS,
   NATIVE_MRV_ASSET_ID,
+  ZERO_ADDRESS,
   ZERO_BYTES32,
   defaultBridgeConfig,
+  describeFinality,
+  directionBetween,
   feeBpsForUtilization,
+  finalizedBlockFor,
   getBridgeConfigFromEnv,
   hashBridgeMessage,
+  inboundDirection,
+  isMinervaOutbound,
+  outboundDirection,
   quoteBridgeTransfer,
+  remoteChainById,
+  remoteChainEnvName,
+  remoteChainFromEnv,
+  remoteChainProfiles,
+  remoteKeyOfDirection,
   minervaNativeBridgeDeploymentAddresses,
   sepoliaDeploymentAddresses,
 } from "./index.js";
@@ -21,6 +33,8 @@ assert.equal(defaultBridgeConfig.ethereumMrvAddress, sepoliaDeploymentAddresses.
 assert.equal(defaultBridgeConfig.sepoliaDepositAdapter, sepoliaDeploymentAddresses.depositAdapter);
 assert.equal(defaultBridgeConfig.minervaNativeBridgeVault, minervaNativeBridgeDeploymentAddresses.nativeBridgeVault);
 assert.equal(defaultBridgeConfig.minervaMessageRegistry, minervaNativeBridgeDeploymentAddresses.messageRegistry);
+assert.equal(defaultBridgeConfig.remoteChains.length, 1);
+assert.equal(defaultBridgeConfig.defaultRemoteChainKey, "sepolia");
 assert.equal(NATIVE_MRV_ASSET_ID, "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE");
 assert.equal(ZERO_BYTES32, "0x0000000000000000000000000000000000000000000000000000000000000000");
 assert.equal(BRIDGE_MESSAGE_DOMAIN, "0x252fd9d3ebc1d3fe9893fbf84f15ebee1e328d5ae367318ecacba55d32f66b08");
@@ -28,6 +42,82 @@ assert.equal(DEFAULT_EPOCH_LENGTH_SECONDS, 604800);
 assert.equal(feeBpsForUtilization(0), 20);
 assert.equal(feeBpsForUtilization(8500), 125);
 assert.equal(getBridgeConfigFromEnv().bridgeFeeBps, defaultBridgeConfig.bridgeFeeBps);
+
+// Remote chain profiles: Robinhood Chain is an Arbitrum Orbit rollup with finalized-tag finality.
+{
+  const testnet = remoteChainProfiles["robinhood-testnet"];
+  assert.equal(testnet.chainId, 46630);
+  assert.equal(testnet.rollup?.stack, "arbitrum-orbit");
+  assert.equal(testnet.rollup?.parentChainId, 11155111);
+  assert.equal(testnet.finality.kind, "finalized-tag");
+  assert.equal(testnet.deployed, false);
+  const mainnet = remoteChainProfiles.robinhood;
+  assert.equal(mainnet.chainId, 4663);
+  assert.equal(mainnet.rollup?.parentChainId, 1);
+  assert.equal(mainnet.testnet, false);
+  assert.equal(remoteChainProfiles.sepolia.finality.kind, "confirmations");
+  assert.equal(describeFinality(testnet.finality).includes("finalized tag"), true);
+}
+
+// Direction helpers round-trip through the chain key.
+assert.equal(outboundDirection(remoteChainProfiles["robinhood-testnet"]), "minerva_to_robinhood_testnet");
+assert.equal(inboundDirection(remoteChainProfiles.robinhood), "robinhood_to_minerva");
+assert.equal(remoteKeyOfDirection("minerva_to_robinhood_testnet"), "robinhood-testnet");
+assert.equal(remoteKeyOfDirection("sepolia_to_minerva"), "sepolia");
+assert.equal(remoteKeyOfDirection("minerva_to_unknown"), undefined);
+assert.equal(isMinervaOutbound("minerva_to_sepolia"), true);
+assert.equal(isMinervaOutbound("robinhood_to_minerva"), false);
+
+// Finality arithmetic.
+assert.equal(finalizedBlockFor({ kind: "confirmations", confirmations: 32 }, 1000), 968);
+assert.equal(finalizedBlockFor({ kind: "finalized-tag", minConfirmations: 64 }, 1000, 900), 900);
+assert.equal(finalizedBlockFor({ kind: "finalized-tag", minConfirmations: 64 }, 1000, 990), 936);
+assert.equal(finalizedBlockFor({ kind: "finalized-tag", minConfirmations: 64 }, 1000), -1);
+
+// Environment: enabling Robinhood Chain testnet beside Sepolia, with addresses from BRIDGE_<KEY>_* variables.
+{
+  process.env.BRIDGE_REMOTE_CHAINS = "sepolia,robinhood-testnet";
+  process.env.BRIDGE_DEFAULT_REMOTE_CHAIN = "robinhood-testnet";
+  process.env[remoteChainEnvName("robinhood-testnet", "MRV_TOKEN")] = "0x00000000000000000000000000000000000000Ad";
+  process.env[remoteChainEnvName("robinhood-testnet", "LIQUIDITY_VAULT")] = "0x00000000000000000000000000000000000000Af";
+  process.env[remoteChainEnvName("robinhood-testnet", "DEPOSIT_ADAPTER")] = "0x00000000000000000000000000000000000000Ae";
+  process.env[remoteChainEnvName("robinhood-testnet", "MIN_CONFIRMATIONS")] = "128";
+  process.env.SEPOLIA_RPC_URL = "https://sepolia.example";
+  const config = getBridgeConfigFromEnv();
+  assert.equal(config.remoteChains.length, 2);
+  assert.equal(config.defaultRemoteChainKey, "robinhood-testnet");
+  // The single-chain fields mirror the default remote chain.
+  assert.equal(config.sepoliaChainId, 46630);
+  assert.equal(config.sepoliaMrvToken, "0x00000000000000000000000000000000000000Ad");
+  assert.equal(config.confirmationsSepolia, 128);
+  const robinhood = remoteChainById(config, 46630);
+  assert.ok(robinhood);
+  assert.equal(robinhood.deployed, true);
+  assert.equal(robinhood.finality.kind, "finalized-tag");
+  assert.equal(robinhood.finality.kind === "finalized-tag" && robinhood.finality.minConfirmations, 128);
+  assert.equal(remoteChainById(config, 11155111)?.rpcUrl, "https://sepolia.example");
+  assert.equal(directionBetween(config, 77137, 46630), "minerva_to_robinhood_testnet");
+  assert.equal(directionBetween(config, 46630, 77137), "robinhood_testnet_to_minerva");
+  assert.equal(directionBetween(config, 46630, 11155111), undefined);
+
+  const quote = quoteBridgeTransfer({
+    direction: "robinhood_testnet_to_minerva",
+    amountWei: "100000000000000000000",
+    availableLiquidityWei: "1000000000000000000000",
+    config,
+  });
+  assert.equal(quote.remoteChainId, 46630);
+  assert.equal(quote.estimatedSourceConfirmations, 128);
+  assert.equal(quote.estimatedTimeSeconds, remoteChainProfiles["robinhood-testnet"].expectedFinalitySeconds);
+
+  process.env.BRIDGE_REMOTE_CHAINS = "sepolia,mars";
+  assert.throws(() => getBridgeConfigFromEnv(), /unknown chains: mars/);
+  delete process.env.BRIDGE_REMOTE_CHAINS;
+  delete process.env.BRIDGE_DEFAULT_REMOTE_CHAIN;
+  delete process.env.SEPOLIA_RPC_URL;
+  assert.equal(remoteChainFromEnv("robinhood").deployed, false);
+  assert.equal(remoteChainFromEnv("robinhood").mrvToken, ZERO_ADDRESS);
+}
 
 // Golden vector shared with contracts/test/MinervaNativeBridgeVault.t.sol (testGoldenBridgeMessageVectorMatchesTypescript).
 const GOLDEN_VECTOR_SEPOLIA_MRV = "0x5987384F96b17B00571696141192Bdc91CcDAA84";

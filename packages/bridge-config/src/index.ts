@@ -2,7 +2,71 @@ import { encodeAbiParameters, getAddress, keccak256, type Hex } from "viem";
 
 export type HexAddress = `0x${string}`;
 
-export type BridgeDirection = "minerva_to_sepolia" | "sepolia_to_minerva";
+// ---------------------------------------------------------------------------
+// Remote chains
+//
+// Minerva bridges native MRV to an ERC-20 MRV on one or more EVM "remote" chains. Each remote
+// chain carries the same contract set (liquidity vault, message registry, guardian manager, fee
+// collector, deposit adapter) and its own finality rule. Sepolia is the original remote chain;
+// Robinhood Chain (an Arbitrum Orbit rollup) is the launch target; Ethereum mainnet is reserved.
+// ---------------------------------------------------------------------------
+
+export type RemoteChainKey = "sepolia" | "robinhood-testnet" | "robinhood" | "ethereum";
+
+/** Chain keys as they appear inside direction strings ("-" is not allowed there). */
+export type RemoteDirectionKey = "sepolia" | "robinhood_testnet" | "robinhood" | "ethereum";
+
+export type BridgeDirection = `minerva_to_${RemoteDirectionKey}` | `${RemoteDirectionKey}_to_minerva`;
+
+/**
+ * How the relayer decides that a source-chain event is final.
+ *
+ * - `confirmations`: the classic rule, N blocks on top of the event block (Sepolia, Ethereum, Minerva).
+ * - `finalized-tag`: for Arbitrum Orbit rollups. A block is final only once the node reports it
+ *   at or below `eth_getBlockByNumber("finalized")`, which Nitro sets when the batch holding the
+ *   block is posted to the parent chain and that parent block is itself finalized. Soft
+ *   (sequencer) confirmations are never trusted; `minConfirmations` is only a sanity floor.
+ */
+export type FinalityRule =
+  | { kind: "confirmations"; confirmations: number }
+  | { kind: "finalized-tag"; minConfirmations: number };
+
+export interface RemoteChainRollup {
+  stack: "arbitrum-orbit";
+  parentChainId: number;
+  parentName: string;
+}
+
+export interface RemoteChainConfig {
+  key: RemoteChainKey;
+  name: string;
+  chainId: number;
+  testnet: boolean;
+  rollup?: RemoteChainRollup;
+  rpcUrl: string;
+  explorerUrl: string;
+  /** Observed average block interval, used for time estimates only. */
+  blockTimeSeconds: number;
+  /** Observed lag between the head and the finality point, used for time estimates only. */
+  expectedFinalitySeconds: number;
+  finality: FinalityRule;
+  /** Largest eth_getLogs block span the public RPC accepts; the relayer scans in chunks of this size. */
+  maxLogRangeBlocks: number;
+  mrvToken: HexAddress;
+  liquidityVault: HexAddress;
+  messageRegistry: HexAddress;
+  guardianManager: HexAddress;
+  feeCollector: HexAddress;
+  depositAdapter: HexAddress;
+  rewardDistributor: HexAddress;
+  /** Event the deposit adapter emits; the first Sepolia adapter predates the generic name. */
+  depositEvent: "SepoliaMRVBridgeDeposit" | "MRVBridgeDeposit";
+  /** False until the contract set above has been deployed on this chain. */
+  deployed: boolean;
+  /** Chain id, RPC, client and finality tags checked against the live network on this date. */
+  verifiedOn?: string;
+}
+
 export type BridgeMessageStatus =
   | "Unknown"
   | "Locked"
@@ -35,6 +99,13 @@ export interface BridgeMessage {
 }
 
 export interface BridgeConfig {
+  /** Remote chains the relayer, indexer and web app serve, in display order. */
+  remoteChains: RemoteChainConfig[];
+  /** The remote chain the single-chain fields below mirror. */
+  defaultRemoteChainKey: RemoteChainKey;
+
+  // Single-chain fields. They mirror the default remote chain so code written for the
+  // Sepolia-only bridge keeps working; new code should read `remoteChains`.
   ethereumChainId: number;
   sepoliaChainId: number;
   minervaChainId: number;
@@ -108,6 +179,189 @@ export const minervaNativeBridgeDeploymentAddresses = {
   nativeBridgeVault: "0x0000000000000000000000000000000000000303",
 } as const satisfies Record<string, HexAddress>;
 
+const undeployedContracts = {
+  mrvToken: ZERO_ADDRESS,
+  liquidityVault: ZERO_ADDRESS,
+  messageRegistry: ZERO_ADDRESS,
+  guardianManager: ZERO_ADDRESS,
+  feeCollector: ZERO_ADDRESS,
+  depositAdapter: ZERO_ADDRESS,
+  rewardDistributor: ZERO_ADDRESS,
+} as const;
+
+/**
+ * Built-in remote chain profiles. Addresses and RPC URLs can be overridden per chain through
+ * the environment (see `remoteChainFromEnv`); chain ids and finality rules cannot.
+ *
+ * Robinhood Chain parameters were checked against the public RPCs on 2026-11-26: both report
+ * `nitro/v3.13.0`, carry `l1BlockNumber` on every block, and serve the `safe` and `finalized`
+ * tags. The finalized tag trailed the head by about 18 minutes on mainnet and 23 minutes on the
+ * testnet at that time. Parent chains come from the chainid.network registry.
+ */
+export const remoteChainProfiles: Record<RemoteChainKey, RemoteChainConfig> = {
+  sepolia: {
+    key: "sepolia",
+    name: "Ethereum Sepolia",
+    chainId: 11155111,
+    testnet: true,
+    rpcUrl: "http://127.0.0.1:8545",
+    explorerUrl: "https://sepolia.etherscan.io",
+    blockTimeSeconds: 12,
+    expectedFinalitySeconds: 32 * 12,
+    finality: { kind: "confirmations", confirmations: 32 },
+    maxLogRangeBlocks: 10_000,
+    ...sepoliaDeploymentAddresses,
+    depositEvent: "SepoliaMRVBridgeDeposit",
+    deployed: true,
+  },
+  "robinhood-testnet": {
+    key: "robinhood-testnet",
+    name: "Robinhood Chain Testnet",
+    chainId: 46630,
+    testnet: true,
+    rollup: { stack: "arbitrum-orbit", parentChainId: 11155111, parentName: "Ethereum Sepolia" },
+    rpcUrl: "https://rpc.testnet.chain.robinhood.com",
+    explorerUrl: "https://explorer.testnet.chain.robinhood.com",
+    blockTimeSeconds: 0.16,
+    expectedFinalitySeconds: 25 * 60,
+    finality: { kind: "finalized-tag", minConfirmations: 64 },
+    maxLogRangeBlocks: 50_000,
+    ...undeployedContracts,
+    depositEvent: "MRVBridgeDeposit",
+    deployed: false,
+    verifiedOn: "2026-11-26",
+  },
+  robinhood: {
+    key: "robinhood",
+    name: "Robinhood Chain",
+    chainId: 4663,
+    testnet: false,
+    rollup: { stack: "arbitrum-orbit", parentChainId: 1, parentName: "Ethereum" },
+    rpcUrl: "https://rpc.mainnet.chain.robinhood.com",
+    explorerUrl: "https://robinhoodchain.blockscout.com",
+    blockTimeSeconds: 0.28,
+    expectedFinalitySeconds: 20 * 60,
+    finality: { kind: "finalized-tag", minConfirmations: 64 },
+    maxLogRangeBlocks: 50_000,
+    ...undeployedContracts,
+    depositEvent: "MRVBridgeDeposit",
+    deployed: false,
+    verifiedOn: "2026-11-26",
+  },
+  ethereum: {
+    key: "ethereum",
+    name: "Ethereum",
+    chainId: 1,
+    testnet: false,
+    rpcUrl: "",
+    explorerUrl: "https://etherscan.io",
+    blockTimeSeconds: 12,
+    expectedFinalitySeconds: 64 * 12,
+    finality: { kind: "confirmations", confirmations: 64 },
+    maxLogRangeBlocks: 10_000,
+    ...undeployedContracts,
+    depositEvent: "MRVBridgeDeposit",
+    deployed: false,
+  },
+};
+
+export const REMOTE_CHAIN_KEYS = Object.keys(remoteChainProfiles) as RemoteChainKey[];
+
+export function isRemoteChainKey(value: string): value is RemoteChainKey {
+  return (REMOTE_CHAIN_KEYS as string[]).includes(value);
+}
+
+export function directionKeyOf(key: RemoteChainKey): RemoteDirectionKey {
+  return key.replace(/-/g, "_") as RemoteDirectionKey;
+}
+
+export function remoteKeyOfDirectionKey(key: string): RemoteChainKey | undefined {
+  const candidate = key.replace(/_/g, "-");
+  return isRemoteChainKey(candidate) ? candidate : undefined;
+}
+
+/** Direction for a Minerva lock released on `remote`. */
+export function outboundDirection(remote: Pick<RemoteChainConfig, "key">): BridgeDirection {
+  return `minerva_to_${directionKeyOf(remote.key)}`;
+}
+
+/** Direction for a deposit on `remote` released on Minerva. */
+export function inboundDirection(remote: Pick<RemoteChainConfig, "key">): BridgeDirection {
+  return `${directionKeyOf(remote.key)}_to_minerva`;
+}
+
+export function isMinervaOutbound(direction: BridgeDirection | string): boolean {
+  return direction.startsWith("minerva_to_");
+}
+
+export function remoteKeyOfDirection(direction: BridgeDirection | string): RemoteChainKey | undefined {
+  const match = /^minerva_to_(.+)$/.exec(direction) ?? /^(.+)_to_minerva$/.exec(direction);
+  return match ? remoteKeyOfDirectionKey(match[1]) : undefined;
+}
+
+export function remoteChainByKey(config: BridgeConfig, key: RemoteChainKey): RemoteChainConfig | undefined {
+  return config.remoteChains.find((chain) => chain.key === key);
+}
+
+export function remoteChainById(config: BridgeConfig, chainId: number | bigint): RemoteChainConfig | undefined {
+  const id = Number(chainId);
+  return config.remoteChains.find((chain) => chain.chainId === id);
+}
+
+export function requireRemoteChainById(config: BridgeConfig, chainId: number | bigint): RemoteChainConfig {
+  const chain = remoteChainById(config, chainId);
+  if (!chain) throw new Error(`chain ${chainId} is not a configured remote chain`);
+  return chain;
+}
+
+export function remoteChainForDirection(config: BridgeConfig, direction: BridgeDirection | string): RemoteChainConfig | undefined {
+  const key = remoteKeyOfDirection(direction);
+  return key ? remoteChainByKey(config, key) : undefined;
+}
+
+export function defaultRemoteChain(config: BridgeConfig): RemoteChainConfig {
+  return remoteChainByKey(config, config.defaultRemoteChainKey) ?? config.remoteChains[0];
+}
+
+/** Direction of a message from its chain ids, or undefined when neither side is Minerva + a known remote. */
+export function directionBetween(
+  config: BridgeConfig,
+  sourceChainId: number | bigint,
+  destinationChainId: number | bigint,
+): BridgeDirection | undefined {
+  if (Number(sourceChainId) === config.minervaChainId) {
+    const remote = remoteChainById(config, destinationChainId);
+    return remote ? outboundDirection(remote) : undefined;
+  }
+  if (Number(destinationChainId) === config.minervaChainId) {
+    const remote = remoteChainById(config, sourceChainId);
+    return remote ? inboundDirection(remote) : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * The newest block the relayer may treat as final under `rule`.
+ * `finalizedTagBlock` is the number behind `eth_getBlockByNumber("finalized")` and is
+ * required for the finalized-tag rule; without it nothing is final.
+ */
+export function finalizedBlockFor(rule: FinalityRule, latestBlock: number, finalizedTagBlock?: number): number {
+  if (rule.kind === "confirmations") return Math.max(0, latestBlock - rule.confirmations);
+  if (finalizedTagBlock === undefined) return -1;
+  return Math.max(-1, Math.min(finalizedTagBlock, latestBlock - rule.minConfirmations));
+}
+
+export function describeFinality(rule: FinalityRule): string {
+  return rule.kind === "confirmations"
+    ? `${rule.confirmations} confirmations`
+    : `node finalized tag (batch posted and parent block finalized), at least ${rule.minConfirmations} blocks`;
+}
+
+/** Confirmations a quote reports for a source chain under `rule`. */
+export function confirmationsForQuote(rule: FinalityRule): number {
+  return rule.kind === "confirmations" ? rule.confirmations : rule.minConfirmations;
+}
+
 export const defaultDynamicFeeTiers: FeeTier[] = [
   { minUtilizationBps: 0, feeBps: 20 },
   { minUtilizationBps: 3000, feeBps: 40 },
@@ -116,28 +370,37 @@ export const defaultDynamicFeeTiers: FeeTier[] = [
   { minUtilizationBps: 9000, feeBps: 200 },
 ];
 
+function singleChainFields(remote: RemoteChainConfig) {
+  const confirmations = confirmationsForQuote(remote.finality);
+  return {
+    ethereumChainId: remote.chainId,
+    sepoliaChainId: remote.chainId,
+    ethereumRpcUrl: remote.rpcUrl,
+    sepoliaRpcUrl: remote.rpcUrl,
+    ethereumMrvAddress: remote.mrvToken,
+    sepoliaMrvToken: remote.mrvToken,
+    sepoliaDepositAdapter: remote.depositAdapter,
+    ethereumVaultAddress: remote.liquidityVault,
+    sepoliaLiquidityVault: remote.liquidityVault,
+    sepoliaMessageRegistry: remote.messageRegistry,
+    sepoliaGuardianManager: remote.guardianManager,
+    sepoliaFeeCollector: remote.feeCollector,
+    rewardDistributorAddress: remote.rewardDistributor,
+    confirmationsEthereum: confirmations,
+    confirmationsSepolia: confirmations,
+  };
+}
+
 export const defaultBridgeConfig: BridgeConfig = {
-  ethereumChainId: 11155111,
-  sepoliaChainId: 11155111,
+  remoteChains: [remoteChainProfiles.sepolia],
+  defaultRemoteChainKey: "sepolia",
+  ...singleChainFields(remoteChainProfiles.sepolia),
   minervaChainId: 77137,
-  ethereumRpcUrl: "http://127.0.0.1:8545",
-  sepoliaRpcUrl: "http://127.0.0.1:8545",
   minervaRpcUrl: "http://127.0.0.1:8545",
-  ethereumMrvAddress: sepoliaDeploymentAddresses.mrvToken,
-  sepoliaMrvToken: sepoliaDeploymentAddresses.mrvToken,
   minervaBridgeAddress: minervaNativeBridgeDeploymentAddresses.nativeBridgeVault,
   minervaNativeBridgeVault: minervaNativeBridgeDeploymentAddresses.nativeBridgeVault,
   minervaMessageRegistry: minervaNativeBridgeDeploymentAddresses.messageRegistry,
   minervaGuardianVerifier: minervaNativeBridgeDeploymentAddresses.guardianVerifier,
-  sepoliaDepositAdapter: sepoliaDeploymentAddresses.depositAdapter,
-  ethereumVaultAddress: sepoliaDeploymentAddresses.liquidityVault,
-  sepoliaLiquidityVault: sepoliaDeploymentAddresses.liquidityVault,
-  sepoliaMessageRegistry: sepoliaDeploymentAddresses.messageRegistry,
-  sepoliaGuardianManager: sepoliaDeploymentAddresses.guardianManager,
-  sepoliaFeeCollector: sepoliaDeploymentAddresses.feeCollector,
-  rewardDistributorAddress: sepoliaDeploymentAddresses.rewardDistributor,
-  confirmationsEthereum: 32,
-  confirmationsSepolia: 32,
   confirmationsMinerva: 50,
   bridgeFeeBps: 30,
   refundDelaySeconds: DEFAULT_REFUND_DELAY_SECONDS,
@@ -170,25 +433,94 @@ function addressFromEnv(name: string, fallback: HexAddress): HexAddress {
   return value as HexAddress;
 }
 
+function firstEnv(...names: string[]): string | undefined {
+  for (const name of names) {
+    const value = process.env[name];
+    if (value && value.trim()) return value.trim();
+  }
+  return undefined;
+}
+
+/** `BRIDGE_<KEY>_<FIELD>` with the chain key upper-cased and dashes turned into underscores. */
+export function remoteChainEnvName(key: RemoteChainKey, field: string): string {
+  return `BRIDGE_${key.toUpperCase().replace(/-/g, "_")}_${field}`;
+}
+
+/**
+ * A remote chain profile with its environment overrides applied. Sepolia also honours the
+ * variable names the single-chain bridge used (SEPOLIA_RPC_URL, SEPOLIA_MRV_TOKEN, ...).
+ */
+export function remoteChainFromEnv(key: RemoteChainKey): RemoteChainConfig {
+  const profile = remoteChainProfiles[key];
+  const legacy = key === "sepolia";
+  const env = (field: string, ...legacyNames: string[]) =>
+    firstEnv(remoteChainEnvName(key, field), ...(legacy ? legacyNames : []));
+  const address = (field: string, fallback: HexAddress, ...legacyNames: string[]): HexAddress => {
+    const value = env(field, ...legacyNames) ?? fallback;
+    if (!/^0x[0-9a-fA-F]{40}$/.test(value)) throw new Error(`${remoteChainEnvName(key, field)} must be a 0x address`);
+    return value as HexAddress;
+  };
+  const number = (field: string, fallback: number, ...legacyNames: string[]): number => {
+    const value = env(field, ...legacyNames);
+    if (value === undefined) return fallback;
+    const parsed = Number(value);
+    if (!Number.isFinite(parsed) || parsed < 0) throw new Error(`${remoteChainEnvName(key, field)} must be a non-negative number`);
+    return parsed;
+  };
+
+  const finality: FinalityRule =
+    profile.finality.kind === "confirmations"
+      ? { kind: "confirmations", confirmations: number("CONFIRMATIONS", profile.finality.confirmations, "SEPOLIA_CONFIRMATIONS", "CONFIRMATIONS_ETHEREUM") }
+      : { kind: "finalized-tag", minConfirmations: number("MIN_CONFIRMATIONS", profile.finality.minConfirmations) };
+
+  const mrvToken = address("MRV_TOKEN", profile.mrvToken, "SEPOLIA_MRV_TOKEN", "ETHEREUM_MRV_ADDRESS");
+  const liquidityVault = address("LIQUIDITY_VAULT", profile.liquidityVault, "SEPOLIA_LIQUIDITY_VAULT", "ETHEREUM_VAULT_ADDRESS");
+  const chain: RemoteChainConfig = {
+    ...profile,
+    rpcUrl: env("RPC_URL", "SEPOLIA_RPC_URL", "ETHEREUM_RPC_URL") ?? profile.rpcUrl,
+    explorerUrl: env("EXPLORER_URL") ?? profile.explorerUrl,
+    finality,
+    maxLogRangeBlocks: number("MAX_LOG_RANGE_BLOCKS", profile.maxLogRangeBlocks),
+    mrvToken,
+    liquidityVault,
+    messageRegistry: address("MESSAGE_REGISTRY", profile.messageRegistry, "SEPOLIA_MESSAGE_REGISTRY"),
+    guardianManager: address("GUARDIAN_MANAGER", profile.guardianManager, "SEPOLIA_GUARDIAN_MANAGER"),
+    feeCollector: address("FEE_COLLECTOR", profile.feeCollector, "SEPOLIA_FEE_COLLECTOR"),
+    depositAdapter: address("DEPOSIT_ADAPTER", profile.depositAdapter, "SEPOLIA_DEPOSIT_ADAPTER"),
+    rewardDistributor: address("REWARD_DISTRIBUTOR", profile.rewardDistributor, "REWARD_DISTRIBUTOR_ADDRESS"),
+  };
+  const depositEvent = env("DEPOSIT_EVENT");
+  if (depositEvent === "SepoliaMRVBridgeDeposit" || depositEvent === "MRVBridgeDeposit") chain.depositEvent = depositEvent;
+  chain.deployed = chain.depositAdapter !== ZERO_ADDRESS && chain.liquidityVault !== ZERO_ADDRESS && chain.mrvToken !== ZERO_ADDRESS;
+  return chain;
+}
+
+/** Remote chain keys enabled by BRIDGE_REMOTE_CHAINS (comma separated), default `sepolia`. */
+export function remoteChainKeysFromEnv(): RemoteChainKey[] {
+  const raw = process.env.BRIDGE_REMOTE_CHAINS;
+  if (!raw || !raw.trim()) return ["sepolia"];
+  const keys = raw.split(",").map((value) => value.trim()).filter(Boolean);
+  const unknown = keys.filter((key) => !isRemoteChainKey(key));
+  if (unknown.length > 0) throw new Error(`BRIDGE_REMOTE_CHAINS has unknown chains: ${unknown.join(", ")} (known: ${REMOTE_CHAIN_KEYS.join(", ")})`);
+  return [...new Set(keys as RemoteChainKey[])];
+}
+
 export function getBridgeConfigFromEnv(): BridgeConfig {
-  const ethereumRpcUrl = stringFromEnv("ETHEREUM_RPC_URL", defaultBridgeConfig.ethereumRpcUrl);
-  const sepoliaRpcUrl = stringFromEnv("SEPOLIA_RPC_URL", ethereumRpcUrl);
-  const ethereumMrvAddress = addressFromEnv("ETHEREUM_MRV_ADDRESS", defaultBridgeConfig.ethereumMrvAddress);
-  const sepoliaMrvToken = addressFromEnv("SEPOLIA_MRV_TOKEN", ethereumMrvAddress);
-  const ethereumVaultAddress = addressFromEnv("ETHEREUM_VAULT_ADDRESS", defaultBridgeConfig.ethereumVaultAddress);
-  const sepoliaLiquidityVault = addressFromEnv("SEPOLIA_LIQUIDITY_VAULT", ethereumVaultAddress);
-  const rewardDistributorAddress = addressFromEnv("REWARD_DISTRIBUTOR_ADDRESS", defaultBridgeConfig.rewardDistributorAddress);
-  const confirmationsEthereum = numberFromEnv("CONFIRMATIONS_ETHEREUM", defaultBridgeConfig.confirmationsEthereum);
+  const keys = remoteChainKeysFromEnv();
+  const remoteChains = keys.map((key) => remoteChainFromEnv(key));
+  const defaultKeyRaw = process.env.BRIDGE_DEFAULT_REMOTE_CHAIN?.trim();
+  if (defaultKeyRaw && !keys.includes(defaultKeyRaw as RemoteChainKey)) {
+    throw new Error(`BRIDGE_DEFAULT_REMOTE_CHAIN=${defaultKeyRaw} is not in BRIDGE_REMOTE_CHAINS`);
+  }
+  const defaultRemoteChainKey = (defaultKeyRaw as RemoteChainKey | undefined) ?? keys[0];
+  const primary = remoteChains.find((chain) => chain.key === defaultRemoteChainKey) ?? remoteChains[0];
 
   return {
-    ethereumChainId: numberFromEnv("ETHEREUM_CHAIN_ID", defaultBridgeConfig.ethereumChainId),
-    sepoliaChainId: numberFromEnv("SEPOLIA_CHAIN_ID", defaultBridgeConfig.sepoliaChainId),
+    remoteChains,
+    defaultRemoteChainKey,
+    ...singleChainFields(primary),
     minervaChainId: numberFromEnv("MINERVA_CHAIN_ID", defaultBridgeConfig.minervaChainId),
-    ethereumRpcUrl,
-    sepoliaRpcUrl,
     minervaRpcUrl: stringFromEnv("MINERVA_RPC_URL", defaultBridgeConfig.minervaRpcUrl),
-    ethereumMrvAddress,
-    sepoliaMrvToken,
     minervaBridgeAddress: addressFromEnv("MINERVA_BRIDGE_ADDRESS", defaultBridgeConfig.minervaBridgeAddress),
     minervaNativeBridgeVault: addressFromEnv(
       "MINERVA_NATIVE_BRIDGE_VAULT",
@@ -196,15 +528,6 @@ export function getBridgeConfigFromEnv(): BridgeConfig {
     ),
     minervaMessageRegistry: addressFromEnv("MINERVA_MESSAGE_REGISTRY", defaultBridgeConfig.minervaMessageRegistry),
     minervaGuardianVerifier: addressFromEnv("MINERVA_GUARDIAN_VERIFIER", defaultBridgeConfig.minervaGuardianVerifier),
-    sepoliaDepositAdapter: addressFromEnv("SEPOLIA_DEPOSIT_ADAPTER", defaultBridgeConfig.sepoliaDepositAdapter),
-    ethereumVaultAddress,
-    sepoliaLiquidityVault,
-    sepoliaMessageRegistry: addressFromEnv("SEPOLIA_MESSAGE_REGISTRY", defaultBridgeConfig.sepoliaMessageRegistry),
-    sepoliaGuardianManager: addressFromEnv("SEPOLIA_GUARDIAN_MANAGER", defaultBridgeConfig.sepoliaGuardianManager),
-    sepoliaFeeCollector: addressFromEnv("SEPOLIA_FEE_COLLECTOR", defaultBridgeConfig.sepoliaFeeCollector),
-    rewardDistributorAddress,
-    confirmationsEthereum,
-    confirmationsSepolia: numberFromEnv("SEPOLIA_CONFIRMATIONS", confirmationsEthereum),
     confirmationsMinerva: numberFromEnv(
       "MINERVA_CONFIRMATIONS",
       numberFromEnv("CONFIRMATIONS_MINERVA", defaultBridgeConfig.confirmationsMinerva),
@@ -308,25 +631,25 @@ export function quoteBridgeTransfer(params: {
   config?: BridgeConfig;
 }) {
   const config = params.config ?? getBridgeConfigFromEnv();
+  const remote = remoteChainForDirection(config, params.direction) ?? defaultRemoteChain(config);
   const amountIn = bigintFromNumberish(params.amountWei);
   const fee = (amountIn * BigInt(config.bridgeFeeBps)) / 10_000n;
   const amountOut = amountIn > fee ? amountIn - fee : 0n;
   const availableLiquidity = bigintFromNumberish(params.availableLiquidityWei);
   const liquidityBound = amountOut <= availableLiquidity;
   const capBound = BigInt(config.maxSingleReleaseMrvWei) === 0n || amountOut <= BigInt(config.maxSingleReleaseMrvWei);
+  const outbound = isMinervaOutbound(params.direction);
 
   return {
     direction: params.direction,
+    remoteChainKey: remote.key,
+    remoteChainId: remote.chainId,
     amountIn: amountIn.toString(),
     fee: fee.toString(),
     amountOut: amountOut.toString(),
     availableLiquidity: availableLiquidity.toString(),
     canBridge: amountOut >= BigInt(config.minBridgeAmountWei) && liquidityBound && capBound,
-    estimatedSourceConfirmations:
-      params.direction === "minerva_to_sepolia" ? config.confirmationsMinerva : config.confirmationsSepolia,
-    estimatedTimeSeconds:
-      params.direction === "minerva_to_sepolia"
-        ? config.confirmationsMinerva * 12
-        : config.confirmationsSepolia * 12,
+    estimatedSourceConfirmations: outbound ? config.confirmationsMinerva : confirmationsForQuote(remote.finality),
+    estimatedTimeSeconds: outbound ? config.confirmationsMinerva * 12 : remote.expectedFinalitySeconds,
   };
 }

@@ -1,8 +1,8 @@
 # Minerva Bridge
 
-Minerva Bridge is the liquidity-backed bridge system for Ethereum MRV and native MRV on Minerva.
+Minerva Bridge is the liquidity-backed bridge system between ERC-20 MRV on remote EVM chains and native MRV on Minerva. The launch target is Robinhood Chain (an Arbitrum Orbit rollup, chain id 4663, testnet 46630); Ethereum Sepolia carries the original testnet deployment. See `docs/architecture.md` for the remote-chain model and finality rules.
 
-This repository intentionally does **not** introduce wMRV. Ethereum-side MRV is the existing fixed-supply ERC-20. Liquidity providers deposit that real MRV into the bridge vault, and ETH rewards are distributed in epochs based on active MRV liquidity.
+This repository intentionally does **not** introduce wMRV. Remote-side MRV is a fixed-supply ERC-20 on that chain. Liquidity providers deposit that real MRV into the bridge vault, and ETH rewards are distributed in epochs based on active MRV liquidity.
 
 ## Checkout
 
@@ -17,8 +17,8 @@ git clone https://github.com/MinervaQuantum/minerva-bridge bridge
 
 ## Packages
 
-- `contracts`: Foundry contracts for the Sepolia MRV liquidity vault, ETH rewards, message registry, guardians, fee collection, Minerva native bridge vault, and Sepolia bridge deposit adapter.
-- `packages/bridge-config`: shared chain, fee, epoch, confirmation, and deployment configuration.
+- `contracts`: Foundry contracts for the remote-chain MRV liquidity vault, ETH rewards, message registry, guardians, fee collection, the generic `MRVBridgeDepositAdapter`, and the Minerva native bridge vault with its remote-chain registry.
+- `packages/bridge-config`: remote chain profiles (Sepolia, Robinhood Chain testnet and mainnet, Ethereum), finality rules, fees, epochs and deployment addresses.
 - `services/bridge-relayer`: relayer shell for cross-chain message execution.
 - `services/bridge-indexer`: status/API shell for bridge, vault, reward, and epoch data.
 - `services/bridge-monitor`: monitoring/alerting shell.
@@ -33,8 +33,9 @@ pnpm install
 pnpm build
 pnpm typecheck
 pnpm test
-pnpm deploy:sepolia-adapter
-MINERVA_EOA_TXS=0 pnpm deploy:minerva-native:genesis
+BRIDGE_REMOTE_CHAIN=robinhood-testnet pnpm deploy:remote -- --broadcast
+BRIDGE_REMOTE_CHAIN=robinhood-testnet pnpm deploy:remote-adapter -- --broadcast
+MINERVA_BRIDGE_REMOTE_CHAINS=46630:<mrv>,11155111:<mrv> MINERVA_EOA_TXS=0 pnpm deploy:minerva-native:genesis
 pnpm bridge:e2e:testnet
 BRIDGE_E2E_EXECUTE=1 pnpm bridge:e2e:testnet
 pnpm web:dev

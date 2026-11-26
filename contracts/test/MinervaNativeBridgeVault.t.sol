@@ -7,22 +7,26 @@ import "../src/MockMRV.sol";
 import "../src/MinervaBridgeGuardianVerifier.sol";
 import "../src/MinervaBridgeMessageRegistry.sol";
 import "../src/MinervaNativeBridgeVault.sol";
-import "../src/SepoliaMRVBridgeDepositAdapter.sol";
+import "../src/MRVBridgeDepositAdapter.sol";
 
 contract MinervaNativeBridgeVaultTest is Test {
     MinervaBridgeMessageRegistry registry;
     MinervaBridgeGuardianVerifier verifier;
     MinervaNativeBridgeVault vault;
     MockMRV mrv;
-    SepoliaMRVBridgeDepositAdapter adapter;
+    MRVBridgeDepositAdapter adapter;
 
     uint256 constant MINERVA_CHAIN_ID = 77138;
     uint256 constant SEPOLIA_CHAIN_ID = 11155111;
     address constant SEPOLIA_MRV = 0x5987384F96b17B00571696141192Bdc91CcDAA84;
+    // Robinhood Chain testnet (Arbitrum Orbit, parent Sepolia). The asset is a placeholder
+    // until the MRV ERC-20 is deployed there.
+    uint256 constant ROBINHOOD_TESTNET_CHAIN_ID = 46630;
+    address constant ROBINHOOD_MRV = 0x00000000000000000000000000000000000000Ad;
 
     address alice = address(0xA11CE);
     address relayer = address(0xBEEF);
-    address ethereumRecipient = address(0xCAFE);
+    address remoteRecipient = address(0xCAFE);
     address minervaRecipient = address(0xABCD);
 
     function setUp() public {
@@ -35,13 +39,19 @@ contract MinervaNativeBridgeVaultTest is Test {
             1,
             MinervaBridgeGuardianVerifier.GuardianMode.DevnetSingle
         );
+        uint256[] memory remoteChainIds = new uint256[](2);
+        remoteChainIds[0] = SEPOLIA_CHAIN_ID;
+        remoteChainIds[1] = ROBINHOOD_TESTNET_CHAIN_ID;
+        address[] memory remoteAssets = new address[](2);
+        remoteAssets[0] = SEPOLIA_MRV;
+        remoteAssets[1] = ROBINHOOD_MRV;
         vault = new MinervaNativeBridgeVault(
             address(this),
             registry,
             verifier,
             MINERVA_CHAIN_ID,
-            SEPOLIA_CHAIN_ID,
-            SEPOLIA_MRV,
+            remoteChainIds,
+            remoteAssets,
             1 ether,
             1_000 ether,
             5_000 ether,
@@ -55,7 +65,7 @@ contract MinervaNativeBridgeVaultTest is Test {
         vault.grantRole(vault.CAP_MANAGER_ROLE(), address(this));
 
         mrv = new MockMRV();
-        adapter = new SepoliaMRVBridgeDepositAdapter(
+        adapter = new MRVBridgeDepositAdapter(
             address(this),
             mrv,
             SEPOLIA_CHAIN_ID,
@@ -82,7 +92,7 @@ contract MinervaNativeBridgeVaultTest is Test {
         uint256 deadline = block.timestamp + 1 days;
 
         vm.prank(alice);
-        bytes32 messageHash = vault.lockNativeMRV{value: 100 ether}(ethereumRecipient, deadline);
+        bytes32 messageHash = vault.lockNativeMRV{value: 100 ether}(remoteRecipient, deadline);
 
         (
             address sender,
@@ -93,32 +103,70 @@ contract MinervaNativeBridgeVaultTest is Test {
             uint256 nonce,
             ,
             uint256 storedDeadline,
-            MinervaNativeBridgeVault.LockStatus status
+            MinervaNativeBridgeVault.LockStatus status,
+            uint256 destinationChainId
         ) = vault.nativeLocks(messageHash);
 
         assertEq(sender, alice);
-        assertEq(recipient, ethereumRecipient);
+        assertEq(recipient, remoteRecipient);
         assertEq(amount, 99.7 ether);
         assertEq(fee, 0.3 ether);
         assertEq(grossAmount, 100 ether);
         assertEq(nonce, 1);
         assertEq(storedDeadline, deadline);
         assertEq(uint256(status), uint256(MinervaNativeBridgeVault.LockStatus.Locked));
+        assertEq(destinationChainId, SEPOLIA_CHAIN_ID); // the default remote chain
         assertEq(registry.outboundNonce(), 1);
         assertEq(registry.statusOf(messageHash), uint8(MinervaBridgeMessageRegistry.MessageStatus.Locked));
         assertEq(vault.outstandingRefundLiability(), 100 ether);
 
         BridgeMessageCodec.BridgeMessage memory message = vault.bridgeMessageForLock(messageHash);
+        assertEq(message.destinationChainId, SEPOLIA_CHAIN_ID);
+        assertEq(message.destinationAsset, SEPOLIA_MRV);
         assertEq(registry.hashBridgeMessage(message), messageHash);
 
         message.recipient = address(0xDEAD);
         assertNotEq(registry.hashBridgeMessage(message), messageHash);
     }
 
+    /// A lock bound for Robinhood Chain carries that chain id and asset in its message, so
+    /// the Sepolia vault can never release it and vice versa.
+    function testLockToRobinhoodChainBindsDestinationIntoMessage() public {
+        uint256 deadline = block.timestamp + 1 days;
+        vm.prank(alice);
+        bytes32 messageHash = vault.lockNativeMRVTo{value: 100 ether}(ROBINHOOD_TESTNET_CHAIN_ID, remoteRecipient, deadline);
+
+        (,,,,,,,,, uint256 destinationChainId) = vault.nativeLocks(messageHash);
+        assertEq(destinationChainId, ROBINHOOD_TESTNET_CHAIN_ID);
+
+        BridgeMessageCodec.BridgeMessage memory message = vault.bridgeMessageForLock(messageHash);
+        assertEq(message.destinationChainId, ROBINHOOD_TESTNET_CHAIN_ID);
+        assertEq(message.destinationAsset, ROBINHOOD_MRV);
+        assertEq(registry.hashBridgeMessage(message), messageHash);
+
+        // The same lock aimed at Sepolia hashes differently.
+        message.destinationChainId = SEPOLIA_CHAIN_ID;
+        message.destinationAsset = SEPOLIA_MRV;
+        assertNotEq(registry.hashBridgeMessage(message), messageHash);
+
+        // Settlement and cancellation hashes are bound to the lock's own destination.
+        assertEq(vault.cancelHashFor(messageHash), BridgeAttestations.cancelHash(messageHash, ROBINHOOD_TESTNET_CHAIN_ID));
+        assertEq(
+            vault.executedHashFor(messageHash, 1 ether),
+            BridgeAttestations.executedHash(messageHash, ROBINHOOD_TESTNET_CHAIN_ID, 1 ether)
+        );
+    }
+
+    function testLockRejectsUnknownRemoteChain() public {
+        vm.prank(alice);
+        vm.expectRevert(MinervaNativeBridgeVault.UnknownRemoteChain.selector);
+        vault.lockNativeMRVTo{value: 100 ether}(4663, remoteRecipient, block.timestamp + 1 days);
+    }
+
     function testLockRejectsInvalidInputsAndPausedLocks() public {
         vm.prank(alice);
         vm.expectRevert();
-        vault.lockNativeMRV{value: 0}(ethereumRecipient, block.timestamp + 1 days);
+        vault.lockNativeMRV{value: 0}(remoteRecipient, block.timestamp + 1 days);
 
         vm.prank(alice);
         vm.expectRevert();
@@ -126,12 +174,12 @@ contract MinervaNativeBridgeVaultTest is Test {
 
         vm.prank(alice);
         vm.expectRevert();
-        vault.lockNativeMRV{value: 100 ether}(ethereumRecipient, block.timestamp);
+        vault.lockNativeMRV{value: 100 ether}(remoteRecipient, block.timestamp);
 
         vault.setPauseState(false, true, false, false, false);
         vm.prank(alice);
         vm.expectRevert();
-        vault.lockNativeMRV{value: 100 ether}(ethereumRecipient, block.timestamp + 1 days);
+        vault.lockNativeMRV{value: 100 ether}(remoteRecipient, block.timestamp + 1 days);
     }
 
     function testReleaseNativeMRVRequiresValidGuardianAndMessage() public {
@@ -149,6 +197,76 @@ contract MinervaNativeBridgeVaultTest is Test {
         vm.prank(relayer);
         vm.expectRevert();
         vault.releaseNativeMRV(message, attestations);
+    }
+
+    /// Deposits made on Robinhood Chain release here, and their nonces are tracked per source chain.
+    function testReleaseAcceptsRobinhoodChainDepositsWithIndependentNonces() public {
+        bytes[] memory attestations = new bytes[](0);
+        BridgeMessageCodec.BridgeMessage memory fromSepolia = inboundMessage(10 ether, 1, block.timestamp + 1 days);
+        BridgeMessageCodec.BridgeMessage memory fromRobinhood =
+            inboundMessageFrom(ROBINHOOD_TESTNET_CHAIN_ID, ROBINHOOD_MRV, 10 ether, 1, block.timestamp + 1 days);
+
+        vm.prank(relayer);
+        vault.releaseNativeMRV(fromSepolia, attestations);
+        vm.prank(relayer);
+        vault.releaseNativeMRV(fromRobinhood, attestations);
+
+        assertTrue(registry.nonceUsed(SEPOLIA_CHAIN_ID, 1));
+        assertTrue(registry.nonceUsed(ROBINHOOD_TESTNET_CHAIN_ID, 1));
+        assertEq(minervaRecipient.balance, 20 ether);
+
+        // A Robinhood message carrying the Sepolia asset is rejected, and so is one from a chain
+        // that is not registered at all.
+        BridgeMessageCodec.BridgeMessage memory wrongAsset =
+            inboundMessageFrom(ROBINHOOD_TESTNET_CHAIN_ID, SEPOLIA_MRV, 1 ether, 2, block.timestamp + 1 days);
+        vm.prank(relayer);
+        vm.expectRevert(MinervaNativeBridgeVault.InvalidSourceAsset.selector);
+        vault.releaseNativeMRV(wrongAsset, attestations);
+
+        BridgeMessageCodec.BridgeMessage memory unknownChain =
+            inboundMessageFrom(4663, ROBINHOOD_MRV, 1 ether, 1, block.timestamp + 1 days);
+        vm.prank(relayer);
+        vm.expectRevert(MinervaNativeBridgeVault.InvalidSourceChain.selector);
+        vault.releaseNativeMRV(unknownChain, attestations);
+    }
+
+    function testRemoteChainAdministration() public {
+        uint256[] memory ids = vault.remoteChainIds();
+        assertEq(ids.length, 2);
+        assertEq(vault.defaultRemoteChainId(), SEPOLIA_CHAIN_ID);
+
+        // Only the owner may register chains; Minerva itself and chain 0 are never remote chains.
+        vm.prank(alice);
+        vm.expectRevert();
+        vault.setRemoteChain(4663, address(0xA663));
+        vm.expectRevert(MinervaNativeBridgeVault.InvalidDestinationChain.selector);
+        vault.setRemoteChain(MINERVA_CHAIN_ID, address(0xA663));
+
+        vault.setRemoteChain(4663, address(0xA663));
+        assertTrue(vault.isRemoteChain(4663));
+        assertEq(vault.remoteChainIds().length, 3);
+
+        // The default cannot be removed; another chain can, and locks to it then fail.
+        vm.expectRevert(MinervaNativeBridgeVault.RemoteChainInUse.selector);
+        vault.setRemoteChain(SEPOLIA_CHAIN_ID, address(0));
+        vault.setDefaultRemoteChain(4663);
+        assertEq(vault.defaultRemoteChainId(), 4663);
+        vault.setRemoteChain(SEPOLIA_CHAIN_ID, address(0));
+        assertEq(vault.isRemoteChain(SEPOLIA_CHAIN_ID), false);
+        assertEq(vault.remoteChainIds().length, 2);
+        vm.prank(alice);
+        vm.expectRevert(MinervaNativeBridgeVault.UnknownRemoteChain.selector);
+        vault.lockNativeMRVTo{value: 10 ether}(SEPOLIA_CHAIN_ID, remoteRecipient, block.timestamp + 1 hours);
+
+        // Removing a chain does not strand locks already in flight: their destination is in the lock.
+        vm.prank(alice);
+        bytes32 robinhoodLock = vault.lockNativeMRVTo{value: 10 ether}(ROBINHOOD_TESTNET_CHAIN_ID, remoteRecipient, block.timestamp + 1 hours);
+        vault.setRemoteChain(ROBINHOOD_TESTNET_CHAIN_ID, address(0));
+        bytes[] memory none = new bytes[](0);
+        vm.prank(relayer);
+        vault.cancelOutbound(robinhoodLock, none);
+        vm.prank(alice);
+        vault.refundLockedMRV(robinhoodLock);
     }
 
     function testReleaseRejectsWrongChainAssetAndUnauthorizedExecutor() public {
@@ -182,7 +300,7 @@ contract MinervaNativeBridgeVaultTest is Test {
     /// executed lock can never be cancelled (the F5 double-payout regression).
     function testRefundRequiresGuardianCancellationAndNeverFollowsExecution() public {
         vm.prank(alice);
-        bytes32 lockHash = vault.lockNativeMRV{value: 10 ether}(ethereumRecipient, block.timestamp + 1 hours);
+        bytes32 lockHash = vault.lockNativeMRV{value: 10 ether}(remoteRecipient, block.timestamp + 1 hours);
         bytes[] memory attestations = new bytes[](0);
 
         // Deadline and any delay passed: still not refundable.
@@ -215,7 +333,7 @@ contract MinervaNativeBridgeVaultTest is Test {
 
         // Executed first: cancellation and refund are impossible forever.
         vm.prank(alice);
-        bytes32 executedHash = vault.lockNativeMRV{value: 10 ether}(ethereumRecipient, block.timestamp + 1 hours);
+        bytes32 executedHash = vault.lockNativeMRV{value: 10 ether}(remoteRecipient, block.timestamp + 1 hours);
         vm.prank(relayer);
         vault.confirmOutboundExecuted(executedHash, 0, attestations);
         vm.warp(block.timestamp + 30 days);
@@ -261,7 +379,7 @@ contract MinervaNativeBridgeVaultTest is Test {
 
     function testOutboundExecutionMovesLockIntoNativeLiquidity() public {
         vm.prank(alice);
-        bytes32 messageHash = vault.lockNativeMRV{value: 20 ether}(ethereumRecipient, block.timestamp + 30 days);
+        bytes32 messageHash = vault.lockNativeMRV{value: 20 ether}(remoteRecipient, block.timestamp + 30 days);
         bytes[] memory attestations = new bytes[](0);
 
         assertEq(vault.outstandingRefundLiability(), 20 ether);
@@ -276,7 +394,7 @@ contract MinervaNativeBridgeVaultTest is Test {
         vm.expectRevert(MinervaNativeBridgeVault.InvalidGuardianAttestation.selector);
         vault.confirmOutboundExecuted(messageHash, 10 ether, attestations);
 
-        // Ethereum drew 10 MRV from LP inventory: the same portion becomes LP-owned here,
+        // The remote chain drew 10 MRV from LP inventory: the same portion becomes LP-owned here,
         // the remainder (9.94 net + 0.06 fee) is protocol inventory.
         vm.prank(relayer);
         vault.confirmOutboundExecuted(messageHash, 10 ether, attestations);
@@ -294,7 +412,7 @@ contract MinervaNativeBridgeVaultTest is Test {
     function testReleaseDrawsProtocolInventoryFirst() public {
         // Build 10 MRV of LP-owned native inventory through a settled lock.
         vm.prank(alice);
-        bytes32 lockHash = vault.lockNativeMRV{value: 10 ether}(ethereumRecipient, block.timestamp + 1 hours);
+        bytes32 lockHash = vault.lockNativeMRV{value: 10 ether}(remoteRecipient, block.timestamp + 1 hours);
         bytes[] memory attestations = new bytes[](0);
         vm.prank(relayer);
         vault.confirmOutboundExecuted(lockHash, 9.97 ether, attestations);
@@ -323,9 +441,19 @@ contract MinervaNativeBridgeVaultTest is Test {
         assertEq(vm.load(address(vault), bytes32(uint256(23))), bytes32(vault.lpNativeInventory()));
         assertEq(vm.load(address(vault), bytes32(uint256(24))), bytes32(vault.protocolNativeInventory()));
         assertEq(uint256(vm.load(address(vault), bytes32(uint256(24)))), 500 ether);
+        // Remote chains: mapping at slot 25, id array at slot 26, default at slot 27.
+        bytes32 sepoliaAssetSlot = keccak256(abi.encode(SEPOLIA_CHAIN_ID, uint256(25)));
+        assertEq(address(uint160(uint256(vm.load(address(vault), sepoliaAssetSlot)))), SEPOLIA_MRV);
+        bytes32 robinhoodAssetSlot = keccak256(abi.encode(ROBINHOOD_TESTNET_CHAIN_ID, uint256(25)));
+        assertEq(address(uint160(uint256(vm.load(address(vault), robinhoodAssetSlot)))), ROBINHOOD_MRV);
+        assertEq(uint256(vm.load(address(vault), bytes32(uint256(26)))), 2);
+        bytes32 arrayStart = keccak256(abi.encode(uint256(26)));
+        assertEq(uint256(vm.load(address(vault), arrayStart)), SEPOLIA_CHAIN_ID);
+        assertEq(uint256(vm.load(address(vault), bytes32(uint256(arrayStart) + 1))), ROBINHOOD_TESTNET_CHAIN_ID);
+        assertEq(uint256(vm.load(address(vault), bytes32(uint256(27)))), SEPOLIA_CHAIN_ID);
     }
 
-    function testSepoliaAdapterCreatesReverseBridgeDeposit() public {
+    function testAdapterCreatesReverseBridgeDeposit() public {
         uint256 deadline = block.timestamp + 1 days;
 
         vm.prank(alice);
@@ -336,9 +464,30 @@ contract MinervaNativeBridgeVaultTest is Test {
         assertEq(adapter.depositAmount(messageHash), 99.7 ether);
         assertEq(mrv.balanceOf(address(adapter)), 100 ether);
         assertEq(adapter.outboundNonce(), 1);
+        assertEq(adapter.localChainId(), SEPOLIA_CHAIN_ID);
     }
 
-    function testSepoliaAdapterRejectsPausedAndInvalidDeposits() public {
+    /// Two adapters with the same nonce on different chains never collide: the local chain id
+    /// is part of the message hash.
+    function testAdaptersOnDifferentChainsProduceDistinctMessages() public {
+        MRVBridgeDepositAdapter robinhoodAdapter = new MRVBridgeDepositAdapter(
+            address(this), mrv, ROBINHOOD_TESTNET_CHAIN_ID, MINERVA_CHAIN_ID, address(0), 1 ether, 1_000 ether, 5_000 ether, 30
+        );
+        vm.prank(alice);
+        mrv.approve(address(robinhoodAdapter), type(uint256).max);
+        uint256 deadline = block.timestamp + 1 days;
+
+        vm.prank(alice);
+        bytes32 sepoliaHash = adapter.bridgeToMinerva(minervaRecipient, 100 ether, deadline);
+        vm.prank(alice);
+        bytes32 robinhoodHash = robinhoodAdapter.bridgeToMinerva(minervaRecipient, 100 ether, deadline);
+        assertNotEq(sepoliaHash, robinhoodHash);
+
+        vm.expectRevert(MRVBridgeDepositAdapter.InvalidChainId.selector);
+        new MRVBridgeDepositAdapter(address(this), mrv, MINERVA_CHAIN_ID, MINERVA_CHAIN_ID, address(0), 1 ether, 0, 0, 30);
+    }
+
+    function testAdapterRejectsPausedAndInvalidDeposits() public {
         vm.prank(alice);
         vm.expectRevert();
         adapter.bridgeToMinerva(address(0), 100 ether, block.timestamp + 1 days);
@@ -381,18 +530,26 @@ contract MinervaNativeBridgeVaultTest is Test {
         view
         returns (BridgeMessageCodec.BridgeMessage memory)
     {
+        return inboundMessageFrom(SEPOLIA_CHAIN_ID, SEPOLIA_MRV, amount, nonce, deadline);
+    }
+
+    function inboundMessageFrom(uint256 sourceChainId, address sourceAsset, uint256 amount, uint256 nonce, uint256 deadline)
+        internal
+        view
+        returns (BridgeMessageCodec.BridgeMessage memory)
+    {
         return BridgeMessageCodec.BridgeMessage({
-            sourceChainId: SEPOLIA_CHAIN_ID,
+            sourceChainId: sourceChainId,
             destinationChainId: MINERVA_CHAIN_ID,
-            sourceAsset: SEPOLIA_MRV,
+            sourceAsset: sourceAsset,
             destinationAsset: BridgeMessageCodec.NATIVE_MRV_ASSET,
-            sender: ethereumRecipient,
+            sender: remoteRecipient,
             recipient: minervaRecipient,
             amount: amount,
             fee: 0,
             nonce: nonce,
             deadline: deadline,
-            sourceTxHash: keccak256(abi.encodePacked("sepolia", nonce))
+            sourceTxHash: keccak256(abi.encodePacked(sourceChainId, nonce))
         });
     }
 }

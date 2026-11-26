@@ -8,7 +8,7 @@ import "../src/BridgeMessageCodec.sol";
 import "../src/BridgeMessageRegistry.sol";
 import "../src/MockMRV.sol";
 import "../src/MRVBridgeLiquidityVault.sol";
-import "../src/SepoliaMRVBridgeDepositAdapter.sol";
+import "../src/MRVBridgeDepositAdapter.sol";
 
 /// Ethereum-side safety: releases verified on-chain (message, guardians, deadline),
 /// inbound expiry, and guardian-evidenced deposit cancellation with escrow accounting.
@@ -23,7 +23,7 @@ contract EthereumBridgeSafetyTest is Test {
     MRVBridgeLiquidityVault vault;
     BridgeMessageRegistry registry;
     BridgeGuardianManager guardians;
-    SepoliaMRVBridgeDepositAdapter adapter;
+    MRVBridgeDepositAdapter adapter;
 
     address alice = address(0xA11CE);
     address relayer = address(0xBEEF);
@@ -43,7 +43,7 @@ contract EthereumBridgeSafetyTest is Test {
         vault.grantRole(vault.RELAYER_ROLE(), relayer);
         registry.grantRole(registry.VAULT_ROLE(), address(vault));
 
-        adapter = new SepoliaMRVBridgeDepositAdapter(
+        adapter = new MRVBridgeDepositAdapter(
             address(this), mrv, SEPOLIA_CHAIN_ID, MINERVA_CHAIN_ID, address(vault), 1 ether, 1_000 ether, 5_000 ether, 30
         );
         adapter.setGuardianManager(address(guardians));
@@ -183,16 +183,16 @@ contract EthereumBridgeSafetyTest is Test {
         bytes32 depositHash = adapter.bridgeToMinerva(minervaRecipient, 100 ether, block.timestamp + 1 hours);
         assertEq(adapter.escrowedMRV(), 100 ether);
         assertEq(adapter.settledLpMRV() + adapter.settledProtocolMRV(), 0);
-        assertEq(uint256(adapter.depositStatus(depositHash)), uint256(SepoliaMRVBridgeDepositAdapter.DepositStatus.Escrowed));
+        assertEq(uint256(adapter.depositStatus(depositHash)), uint256(MRVBridgeDepositAdapter.DepositStatus.Escrowed));
 
         // Escrow can never be swept into LP inventory.
-        vm.expectRevert(SepoliaMRVBridgeDepositAdapter.NothingToSweep.selector);
+        vm.expectRevert(MRVBridgeDepositAdapter.NothingToSweep.selector);
         adapter.sweepSettledToVault();
 
         // No refund without cancellation, whatever the time.
         vm.warp(block.timestamp + 30 days);
         vm.prank(alice);
-        vm.expectRevert(SepoliaMRVBridgeDepositAdapter.DepositNotCancelled.selector);
+        vm.expectRevert(MRVBridgeDepositAdapter.DepositNotCancelled.selector);
         adapter.refundDeposit(depositHash);
 
         // Cancellation needs a guardian threshold over the cancel hash bound to the destination chain.
@@ -200,10 +200,10 @@ contract EthereumBridgeSafetyTest is Test {
         assertEq(cancelHash, BridgeAttestations.cancelHash(depositHash, MINERVA_CHAIN_ID));
         bytes[] memory one = new bytes[](1);
         one[0] = guardianSign(GUARDIAN_A, cancelHash);
-        vm.expectRevert(SepoliaMRVBridgeDepositAdapter.InvalidGuardianAttestation.selector);
+        vm.expectRevert(MRVBridgeDepositAdapter.InvalidGuardianAttestation.selector);
         adapter.cancelDeposit(depositHash, one);
         // A release attestation (over the message hash) is not a cancellation attestation.
-        vm.expectRevert(SepoliaMRVBridgeDepositAdapter.InvalidGuardianAttestation.selector);
+        vm.expectRevert(MRVBridgeDepositAdapter.InvalidGuardianAttestation.selector);
         adapter.cancelDeposit(depositHash, twoOfThree(depositHash));
 
         adapter.cancelDeposit(depositHash, twoOfThree(cancelHash));
@@ -215,7 +215,7 @@ contract EthereumBridgeSafetyTest is Test {
 
         // Cancelled deposits cannot be confirmed executed afterwards.
         bytes[] memory cancelledExecuted = twoOfThree(adapter.executedHashFor(depositHash, 0));
-        vm.expectRevert(SepoliaMRVBridgeDepositAdapter.DepositNotEscrowed.selector);
+        vm.expectRevert(MRVBridgeDepositAdapter.DepositNotEscrowed.selector);
         adapter.confirmDepositExecuted(depositHash, 0, cancelledExecuted);
 
         // An executed deposit becomes settled inventory, attributed by the LP portion the
@@ -224,17 +224,17 @@ contract EthereumBridgeSafetyTest is Test {
         bytes32 executedHash = adapter.bridgeToMinerva(minervaRecipient, 50 ether, block.timestamp + 1 hours);
         // net 49.85, fee 0.15; Minerva drew 30 from LP inventory.
         bytes[] memory wrongPortion = twoOfThree(adapter.executedHashFor(executedHash, 50 ether));
-        vm.expectRevert(SepoliaMRVBridgeDepositAdapter.InvalidLpPortion.selector);
+        vm.expectRevert(MRVBridgeDepositAdapter.InvalidLpPortion.selector);
         adapter.confirmDepositExecuted(executedHash, 50 ether, wrongPortion);
         bytes[] memory mismatched = twoOfThree(adapter.executedHashFor(executedHash, 29 ether));
-        vm.expectRevert(SepoliaMRVBridgeDepositAdapter.InvalidGuardianAttestation.selector);
+        vm.expectRevert(MRVBridgeDepositAdapter.InvalidGuardianAttestation.selector);
         adapter.confirmDepositExecuted(executedHash, 30 ether, mismatched);
         adapter.confirmDepositExecuted(executedHash, 30 ether, twoOfThree(adapter.executedHashFor(executedHash, 30 ether)));
         assertEq(adapter.settledLpMRV(), 30 ether);
         assertEq(adapter.settledProtocolMRV(), 20 ether);
         assertEq(adapter.escrowedMRV(), 0);
         bytes[] memory executedCancel = twoOfThree(adapter.cancelHashFor(executedHash));
-        vm.expectRevert(SepoliaMRVBridgeDepositAdapter.DepositNotEscrowed.selector);
+        vm.expectRevert(MRVBridgeDepositAdapter.DepositNotEscrowed.selector);
         adapter.cancelDeposit(executedHash, executedCancel);
 
         uint256 sharesBefore = vault.totalShares();

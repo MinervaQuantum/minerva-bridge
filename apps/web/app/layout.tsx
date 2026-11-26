@@ -24,16 +24,16 @@ const SITE_URL =
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
-  title: "Minerva Bridge — MRV across Sepolia and Minerva",
+  title: "Minerva Bridge — MRV across Robinhood Chain, Sepolia and Minerva",
   description:
-    "Minerva Bridge is the liquidity-backed bridge for MRV between Ethereum Sepolia and the Minerva testnet. No wrapped MRV.",
+    "Minerva Bridge is the liquidity-backed bridge for MRV between Minerva and its remote chains: Robinhood Chain (Arbitrum Orbit) and Ethereum Sepolia. No wrapped MRV.",
   applicationName: "Minerva Bridge",
   openGraph: {
     type: "website",
     siteName: "Minerva Bridge",
-    title: "Minerva Bridge — MRV across Sepolia and Minerva",
+    title: "Minerva Bridge — MRV across Robinhood Chain, Sepolia and Minerva",
     description:
-      "Liquidity-backed MRV bridge: Sepolia MRV ↔ Minerva native MRV. No wrapped MRV.",
+      "Liquidity-backed MRV bridge: ERC-20 MRV on Robinhood Chain or Sepolia ↔ Minerva native MRV. No wrapped MRV.",
   },
   twitter: { card: "summary_large_image" },
 };

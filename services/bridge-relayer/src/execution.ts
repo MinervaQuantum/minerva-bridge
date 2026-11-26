@@ -3,11 +3,16 @@ import { resolve } from "node:path";
 import {
   NATIVE_MRV_ASSET_ID,
   ZERO_BYTES32,
+  defaultRemoteChain,
   getBridgeConfigFromEnv,
   hashBridgeMessage,
+  isMinervaOutbound,
+  remoteChainById,
+  remoteChainEnvName,
   type BridgeConfig,
   type BridgeMessage,
   type HexAddress,
+  type RemoteChainConfig,
 } from "@minerva-bridge/bridge-config";
 import {
   MINERVA_ZERO_HASH,
@@ -39,7 +44,7 @@ import {
   type BridgeMessageRecord,
   type RelayerStore,
 } from "./index.js";
-import type { BridgeClients } from "./live.js";
+import { createBridgeClients, remoteClient, type BridgeClients } from "./live.js";
 import {
   cancelAttestationHash,
   collectGuardianAttestations,
@@ -49,7 +54,7 @@ import {
   type GuardianSigner,
 } from "./attestations.js";
 
-const sepoliaVaultAbi = parseAbi([
+const remoteVaultAbi = parseAbi([
   "function releasedByMessage(bytes32 messageHash) view returns (bool)",
   "function expiredByMessage(bytes32 messageHash) view returns (bool)",
   "function releaseToBridgeRecipient((uint256 sourceChainId,uint256 destinationChainId,address sourceAsset,address destinationAsset,address sender,address recipient,uint256 amount,uint256 fee,uint256 nonce,uint256 deadline,bytes32 sourceTxHash) message,bytes[] guardianAttestations) returns (bytes32)",
@@ -60,7 +65,7 @@ const sepoliaVaultAbi = parseAbi([
 const minervaNativeVaultAbi = parseAbi([
   "function releasedInboundMessages(bytes32 messageHash) view returns (bool)",
   "function expiredInboundMessages(bytes32 messageHash) view returns (bool)",
-  "function nativeLocks(bytes32 messageHash) view returns (address sender,address ethereumRecipient,uint256 amount,uint256 fee,uint256 grossAmount,uint256 nonce,uint256 createdAt,uint256 deadline,uint8 status)",
+  "function nativeLocks(bytes32 messageHash) view returns (address sender,address remoteRecipient,uint256 amount,uint256 fee,uint256 grossAmount,uint256 nonce,uint256 createdAt,uint256 deadline,uint8 status,uint256 destinationChainId)",
   "function releaseNativeMRV((uint256 sourceChainId,uint256 destinationChainId,address sourceAsset,address destinationAsset,address sender,address recipient,uint256 amount,uint256 fee,uint256 nonce,uint256 deadline,bytes32 sourceTxHash) message,bytes[] guardianAttestations) returns (bytes32)",
   "function markInboundExpired((uint256 sourceChainId,uint256 destinationChainId,address sourceAsset,address destinationAsset,address sender,address recipient,uint256 amount,uint256 fee,uint256 nonce,uint256 deadline,bytes32 sourceTxHash) message) returns (bytes32)",
   "function confirmOutboundExecuted(bytes32 messageHash,uint256 lpPortion,bytes[] guardianAttestations)",
@@ -75,7 +80,7 @@ const nativeMRVReleasedEvent = parseAbiItem(
   "event NativeMRVReleased(bytes32 indexed messageHash,address indexed recipient,uint256 amount,uint256 sourceChainId,bytes32 sourceTxHash,uint256 fromLp,uint256 fromProtocol)",
 );
 
-const sepoliaAdapterAbi = parseAbi([
+const remoteAdapterAbi = parseAbi([
   "function depositStatus(bytes32 messageHash) view returns (uint8)",
   "function confirmDepositExecuted(bytes32 messageHash,uint256 lpPortion,bytes[] guardianAttestations)",
   "function cancelDeposit(bytes32 messageHash,bytes[] guardianAttestations)",
@@ -84,19 +89,28 @@ const sepoliaAdapterAbi = parseAbi([
   "function sweepSettledToVault() returns (uint256 lpAmount,uint256 protocolAmount)",
 ]);
 
-// MinervaNativeBridgeVault.LockStatus and SepoliaMRVBridgeDepositAdapter.DepositStatus
+// MinervaNativeBridgeVault.LockStatus and MRVBridgeDepositAdapter.DepositStatus
 const LOCK_LOCKED = 1;
 const LOCK_EXECUTED = 2;
 const DEPOSIT_ESCROWED = 1;
 const DEPOSIT_EXECUTED = 2;
 
-/// Guardian signers for Sepolia-side attestations: SEPOLIA_GUARDIAN_PRIVATE_KEYS
-/// (comma separated) or, failing that, the relayer key when it is itself a guardian.
-function sepoliaGuardianSigners(): GuardianSigner[] {
-  const configured = localGuardianSigners("SEPOLIA_GUARDIAN_PRIVATE_KEYS");
+/// Guardian signers for a remote chain's attestations: BRIDGE_<KEY>_GUARDIAN_PRIVATE_KEYS
+/// (comma separated), for Sepolia also SEPOLIA_GUARDIAN_PRIVATE_KEYS, or, failing that,
+/// the chain's relayer key when it is itself a guardian.
+function remoteGuardianSigners(remote: RemoteChainConfig): GuardianSigner[] {
+  const configured = [
+    ...localGuardianSigners(remoteChainEnvName(remote.key, "GUARDIAN_PRIVATE_KEYS")),
+    ...(remote.key === "sepolia" ? localGuardianSigners("SEPOLIA_GUARDIAN_PRIVATE_KEYS") : []),
+  ];
   if (configured.length > 0) return configured;
-  const privateKey = optionalEnv("SEPOLIA_RELAYER_PRIVATE_KEY", "ETHEREUM_DEPLOYER_PRIVATE_KEY");
-  return privateKey ? [signerFromPrivateKey(requireHex(privateKey, "Sepolia relayer private key"))] : [];
+  const privateKey = remoteRelayerPrivateKey(remote);
+  return privateKey ? [signerFromPrivateKey(requireHex(privateKey, `${remote.name} relayer private key`))] : [];
+}
+
+/** @deprecated Guardian signers for the default remote chain. */
+export function sepoliaGuardianSigners(config: BridgeConfig = getBridgeConfigFromEnv()): GuardianSigner[] {
+  return remoteGuardianSigners(defaultRemoteChain(config));
 }
 
 /// Guardian signers for Minerva-side attestations in threshold mode. In devnet
@@ -114,10 +128,21 @@ export interface MinervaPQRelayerKey {
   source: "env-private-key" | "env-seed" | "service-key-file";
 }
 
+export interface RemoteRelayerReadiness {
+  key: RemoteChainConfig["key"];
+  chainId: number;
+  deployed: boolean;
+  configured: boolean;
+  address?: HexAddress;
+}
+
 export interface ExecutionReadiness {
   canExecute: boolean;
+  /** @deprecated Default remote chain; see `remotes`. */
   sepoliaRelayerConfigured: boolean;
+  /** @deprecated Default remote chain; see `remotes`. */
   sepoliaRelayerAddress?: HexAddress;
+  remotes: RemoteRelayerReadiness[];
   minervaPQRelayerConfigured: boolean;
   minervaPQRelayerAddress?: HexAddress;
   minervaGuardianMatches?: boolean;
@@ -222,18 +247,47 @@ export function loadMinervaPQRelayerKey(): MinervaPQRelayerKey {
   throw new Error(mismatches[0] ?? "missing Minerva PQ relayer key material");
 }
 
-function sepoliaRelayerAccount() {
-  const privateKey = optionalEnv("SEPOLIA_RELAYER_PRIVATE_KEY", "ETHEREUM_DEPLOYER_PRIVATE_KEY");
-  if (!privateKey) throw new Error("missing SEPOLIA_RELAYER_PRIVATE_KEY or ETHEREUM_DEPLOYER_PRIVATE_KEY");
-  return privateKeyToAccount(requireHex(privateKey, "Sepolia relayer private key"));
+/// The private key the relayer signs remote-chain transactions with:
+/// BRIDGE_<KEY>_RELAYER_PRIVATE_KEY, then BRIDGE_REMOTE_RELAYER_PRIVATE_KEY (shared across
+/// remote chains), then for Sepolia the legacy SEPOLIA_RELAYER_PRIVATE_KEY, then the deployer key.
+function remoteRelayerPrivateKey(remote: RemoteChainConfig): string | undefined {
+  return optionalEnv(
+    remoteChainEnvName(remote.key, "RELAYER_PRIVATE_KEY"),
+    "BRIDGE_REMOTE_RELAYER_PRIVATE_KEY",
+    ...(remote.key === "sepolia" ? ["SEPOLIA_RELAYER_PRIVATE_KEY"] : []),
+    "ETHEREUM_DEPLOYER_PRIVATE_KEY",
+  );
+}
+
+function remoteRelayerAccount(remote: RemoteChainConfig) {
+  const privateKey = remoteRelayerPrivateKey(remote);
+  if (!privateKey) {
+    throw new Error(`missing ${remoteChainEnvName(remote.key, "RELAYER_PRIVATE_KEY")} (or BRIDGE_REMOTE_RELAYER_PRIVATE_KEY / ETHEREUM_DEPLOYER_PRIVATE_KEY)`);
+  }
+  return privateKeyToAccount(requireHex(privateKey, `${remote.name} relayer private key`));
+}
+
+function remoteWallet(remote: RemoteChainConfig) {
+  const account = remoteRelayerAccount(remote);
+  return { account, wallet: createWalletClient({ account, transport: http(remote.rpcUrl) }) };
+}
+
+/** The remote chain a record touches: its destination for Minerva locks, its source for deposits. */
+export function remoteForRecord(record: BridgeMessageRecord, config: BridgeConfig = getBridgeConfigFromEnv()): RemoteChainConfig {
+  const chainId = isMinervaOutbound(record.direction) ? record.destinationChainId : record.sourceChainId;
+  const remote = remoteChainById(config, chainId);
+  if (!remote) throw new Error(`message ${record.messageHash} names chain ${chainId}, which is not a configured remote chain`);
+  return remote;
 }
 
 export function destinationBridgeMessage(record: BridgeMessageRecord, config: BridgeConfig = getBridgeConfigFromEnv()): BridgeMessage {
+  const remote = remoteForRecord(record, config);
+  const outbound = isMinervaOutbound(record.direction);
   const message: BridgeMessage = {
     sourceChainId: record.sourceChainId,
     destinationChainId: record.destinationChainId,
-    sourceAsset: record.direction === "minerva_to_sepolia" ? NATIVE_MRV_ASSET_ID : config.sepoliaMrvToken,
-    destinationAsset: record.direction === "minerva_to_sepolia" ? config.sepoliaMrvToken : NATIVE_MRV_ASSET_ID,
+    sourceAsset: outbound ? NATIVE_MRV_ASSET_ID : remote.mrvToken,
+    destinationAsset: outbound ? remote.mrvToken : NATIVE_MRV_ASSET_ID,
     sender: getAddress(record.sender) as HexAddress,
     recipient: getAddress(record.recipient) as HexAddress,
     amount: record.amount,
@@ -274,32 +328,37 @@ function nativeMessageArgs(record: BridgeMessageRecord, config: BridgeConfig = g
   };
 }
 
-export function encodeSepoliaReleaseData(
+/** Calldata for the remote-chain liquidity vault release of a Minerva lock. */
+export function encodeRemoteReleaseData(
   record: BridgeMessageRecord,
   attestations: readonly Hex[] = [],
   config: BridgeConfig = getBridgeConfigFromEnv(),
 ): Hex {
   return encodeFunctionData({
-    abi: sepoliaVaultAbi,
+    abi: remoteVaultAbi,
     functionName: "releaseToBridgeRecipient",
     args: [nativeMessageArgs(record, config), [...attestations]],
   });
 }
 
-export function executionReadiness(): ExecutionReadiness {
+/** @deprecated Use encodeRemoteReleaseData. */
+export const encodeSepoliaReleaseData = encodeRemoteReleaseData;
+
+export function executionReadiness(config: BridgeConfig = getBridgeConfigFromEnv()): ExecutionReadiness {
   const missing: string[] = [];
-  let sepoliaRelayerConfigured = false;
-  let sepoliaRelayerAddress: HexAddress | undefined;
+  const remotes: RemoteRelayerReadiness[] = [];
   let minervaPQRelayerConfigured = false;
   let minervaPQRelayerAddress: HexAddress | undefined;
   let minervaGuardianMatches: boolean | undefined;
 
-  try {
-    const account = sepoliaRelayerAccount();
-    sepoliaRelayerConfigured = true;
-    sepoliaRelayerAddress = getAddress(account.address) as HexAddress;
-  } catch (error) {
-    missing.push(error instanceof Error ? error.message : String(error));
+  for (const remote of config.remoteChains) {
+    try {
+      const account = remoteRelayerAccount(remote);
+      remotes.push({ key: remote.key, chainId: remote.chainId, deployed: remote.deployed, configured: true, address: getAddress(account.address) as HexAddress });
+    } catch (error) {
+      remotes.push({ key: remote.key, chainId: remote.chainId, deployed: remote.deployed, configured: false });
+      if (remote.deployed) missing.push(error instanceof Error ? error.message : String(error));
+    }
   }
 
   try {
@@ -312,10 +371,13 @@ export function executionReadiness(): ExecutionReadiness {
     missing.push(error instanceof Error ? error.message : String(error));
   }
 
+  const primary = remotes.find((remote) => remote.key === config.defaultRemoteChainKey) ?? remotes[0];
+  const deployedRemotesReady = remotes.filter((remote) => remote.deployed).every((remote) => remote.configured);
   return {
-    canExecute: sepoliaRelayerConfigured && minervaPQRelayerConfigured && minervaGuardianMatches !== false,
-    sepoliaRelayerConfigured,
-    sepoliaRelayerAddress,
+    canExecute: deployedRemotesReady && remotes.some((remote) => remote.configured) && minervaPQRelayerConfigured && minervaGuardianMatches !== false,
+    sepoliaRelayerConfigured: primary?.configured ?? false,
+    sepoliaRelayerAddress: primary?.address,
+    remotes,
     minervaPQRelayerConfigured,
     minervaPQRelayerAddress,
     minervaGuardianMatches,
@@ -379,28 +441,24 @@ async function executeMinervaRelease(params: {
   });
 }
 
-function sepoliaWallet(config: BridgeConfig) {
-  const account = sepoliaRelayerAccount();
-  return { account, wallet: createWalletClient({ account, transport: http(config.sepoliaRpcUrl) }) };
-}
-
-async function executeSepoliaRelease(params: {
+async function executeRemoteRelease(params: {
   record: BridgeMessageRecord;
+  remote: RemoteChainConfig;
   client: PublicClient;
   config: BridgeConfig;
 }): Promise<Hex> {
-  const { account, wallet } = sepoliaWallet(params.config);
-  const attestations = await collectGuardianAttestations(params.record.messageHash as Hex, sepoliaGuardianSigners());
+  const { account, wallet } = remoteWallet(params.remote);
+  const attestations = await collectGuardianAttestations(params.record.messageHash as Hex, remoteGuardianSigners(params.remote));
   const request = await params.client.simulateContract({
     account,
-    address: params.config.sepoliaLiquidityVault,
-    abi: sepoliaVaultAbi,
+    address: params.remote.liquidityVault,
+    abi: remoteVaultAbi,
     functionName: "releaseToBridgeRecipient",
     args: [nativeMessageArgs(params.record, params.config), attestations],
   });
   const hash = await wallet.writeContract(request.request);
   const receipt = await params.client.waitForTransactionReceipt({ hash });
-  if (receipt.status !== "success") throw new Error(`Sepolia release reverted: ${hash}`);
+  if (receipt.status !== "success") throw new Error(`${params.remote.name} release reverted: ${hash}`);
   return hash;
 }
 
@@ -410,19 +468,21 @@ async function destinationExecutionState(params: {
   config: BridgeConfig;
 }): Promise<{ executed: boolean; txHash?: Hex; fromLp?: bigint }> {
   const lookbackBlocks = BigInt(optionalEnv("RELAYER_EXECUTION_LOOKBACK_BLOCKS") ?? "20000");
-  if (params.record.direction === "minerva_to_sepolia") {
-    const executed = await params.clients.sepolia.readContract({
-      address: params.config.sepoliaLiquidityVault,
-      abi: sepoliaVaultAbi,
+  if (isMinervaOutbound(params.record.direction)) {
+    const remote = remoteForRecord(params.record, params.config);
+    const client = remoteClient(params.clients, remote.chainId);
+    const executed = await client.readContract({
+      address: remote.liquidityVault,
+      abi: remoteVaultAbi,
       functionName: "releasedByMessage",
       args: [params.record.messageHash as Hex],
     });
     if (!executed) return { executed: false };
     try {
-      const head = await params.clients.sepolia.getBlockNumber();
+      const head = await client.getBlockNumber();
       const fromBlock = head > lookbackBlocks ? head - lookbackBlocks : 0n;
-      const logs = await params.clients.sepolia.getLogs({
-        address: params.config.sepoliaLiquidityVault,
+      const logs = await client.getLogs({
+        address: remote.liquidityVault,
         event: liquidityReleasedEvent,
         args: { messageHash: params.record.messageHash as Hex },
         fromBlock,
@@ -492,10 +552,7 @@ export async function reconcileDestinationExecutions(
 
 export async function executeReadyBridgeMessages(
   store: RelayerStore,
-  clients: BridgeClients = {
-    sepolia: createPublicClient({ transport: http(getBridgeConfigFromEnv().sepoliaRpcUrl) }),
-    minerva: createPublicClient({ transport: http(getBridgeConfigFromEnv().minervaRpcUrl) }),
-  },
+  clients: BridgeClients = createBridgeClients(),
   config: BridgeConfig = getBridgeConfigFromEnv(),
 ): Promise<BridgeMessageRecord[]> {
   const executed: BridgeMessageRecord[] = [];
@@ -516,10 +573,13 @@ export async function executeReadyBridgeMessages(
         executed.push(record);
         continue;
       }
-      const txHash =
-        record.direction === "minerva_to_sepolia"
-          ? await executeSepoliaRelease({ record, client: clients.sepolia, config })
-          : await executeMinervaRelease({ record, client: clients.minerva, config });
+      let txHash: Hex;
+      if (isMinervaOutbound(record.direction)) {
+        const remote = remoteForRecord(record, config);
+        txHash = await executeRemoteRelease({ record, remote, client: remoteClient(clients, remote.chainId), config });
+      } else {
+        txHash = await executeMinervaRelease({ record, client: clients.minerva, config });
+      }
       markDestinationSubmitted(record, txHash);
       markExecuted(record);
       executed.push(record);
@@ -531,7 +591,7 @@ export async function executeReadyBridgeMessages(
 }
 
 /// Settles executed transfers on their source chain so escrow becomes bridge
-/// inventory (confirmOutboundExecuted on Minerva, confirmDepositExecuted on Sepolia).
+/// inventory (confirmOutboundExecuted on Minerva, confirmDepositExecuted on the remote chain).
 export async function confirmSourceExecutions(
   store: RelayerStore,
   clients: BridgeClients,
@@ -542,7 +602,8 @@ export async function confirmSourceExecutions(
     if (record.status !== "Executed" || record.sourceConfirmTxHash) continue;
     try {
       const messageHash = record.messageHash as Hex;
-      if (record.direction === "minerva_to_sepolia") {
+      const remote = remoteForRecord(record, config);
+      if (isMinervaOutbound(record.direction)) {
         const lock = await clients.minerva.readContract({
           address: config.minervaNativeBridgeVault,
           abi: minervaNativeVaultAbi,
@@ -553,12 +614,12 @@ export async function confirmSourceExecutions(
         if (status === LOCK_EXECUTED) {
           markSourceConfirmed(record);
         } else if (status === LOCK_LOCKED) {
-          // The LP portion comes from the Ethereum release log; guardians attest it.
+          // The LP portion comes from the remote release log; guardians attest it for the lock's destination.
           const state = await destinationExecutionState({ record, clients, config });
           if (!state.executed) continue;
           const lpPortion = state.fromLp ?? 0n;
           const attestations = await collectGuardianAttestations(
-            executedAttestationHash(messageHash, config.sepoliaChainId, lpPortion),
+            executedAttestationHash(messageHash, record.destinationChainId, lpPortion),
             minervaGuardianSigners(config),
           );
           const hash = await sendMinervaPQCall({
@@ -578,10 +639,11 @@ export async function confirmSourceExecutions(
           continue;
         }
       } else {
+        const client = remoteClient(clients, remote.chainId);
         const status = Number(
-          await clients.sepolia.readContract({
-            address: config.sepoliaDepositAdapter,
-            abi: sepoliaAdapterAbi,
+          await client.readContract({
+            address: remote.depositAdapter,
+            abi: remoteAdapterAbi,
             functionName: "depositStatus",
             args: [messageHash],
           }),
@@ -595,21 +657,21 @@ export async function confirmSourceExecutions(
           const lpPortion = state.fromLp ?? 0n;
           const attestations = await collectGuardianAttestations(
             executedAttestationHash(messageHash, config.minervaChainId, lpPortion),
-            sepoliaGuardianSigners(),
+            remoteGuardianSigners(remote),
           );
-          const { account, wallet } = sepoliaWallet(config);
-          const request = await clients.sepolia.simulateContract({
+          const { account, wallet } = remoteWallet(remote);
+          const request = await client.simulateContract({
             account,
-            address: config.sepoliaDepositAdapter,
-            abi: sepoliaAdapterAbi,
+            address: remote.depositAdapter,
+            abi: remoteAdapterAbi,
             functionName: "confirmDepositExecuted",
             args: [messageHash, lpPortion, attestations],
           });
           const hash = await wallet.writeContract(request.request);
-          const receipt = await clients.sepolia.waitForTransactionReceipt({ hash });
-          if (receipt.status !== "success") throw new Error(`confirmDepositExecuted reverted: ${hash}`);
+          const receipt = await client.waitForTransactionReceipt({ hash });
+          if (receipt.status !== "success") throw new Error(`confirmDepositExecuted reverted on ${remote.name}: ${hash}`);
           markSourceConfirmed(record, hash);
-          await sweepSettledDeposits(clients, config).catch(() => undefined);
+          await sweepSettledDeposits(clients, config, remote).catch(() => undefined);
         } else {
           continue;
         }
@@ -641,15 +703,22 @@ export async function processExpiredMessages(
   config: BridgeConfig = getBridgeConfigFromEnv(),
 ): Promise<BridgeMessageRecord[]> {
   const touched: BridgeMessageRecord[] = [];
-  let sepoliaNow: number | undefined;
-  let minervaNow: number | undefined;
+  const nowByChain = new Map<number, number>();
+  const chainNow = async (chainId: number, client: PublicClient) => {
+    const cached = nowByChain.get(chainId);
+    if (cached !== undefined) return cached;
+    const now = await destinationTimestamp(client);
+    nowByChain.set(chainId, now);
+    return now;
+  };
+
   for (const record of store.messages.values()) {
     if (isTerminalStatus(record.status)) continue;
-    const toSepolia = record.direction === "minerva_to_sepolia";
-    const destinationClient = toSepolia ? clients.sepolia : clients.minerva;
-    const now = toSepolia
-      ? (sepoliaNow ??= await destinationTimestamp(clients.sepolia))
-      : (minervaNow ??= await destinationTimestamp(clients.minerva));
+    const outbound = isMinervaOutbound(record.direction);
+    const remote = remoteForRecord(record, config);
+    const remoteRpc = remoteClient(clients, remote.chainId);
+    const destinationClient = outbound ? remoteRpc : clients.minerva;
+    const now = await chainNow(record.destinationChainId, destinationClient);
     if (now < record.deadline + config.expiryMarginSeconds) continue;
     const messageHash = record.messageHash as Hex;
     try {
@@ -661,23 +730,23 @@ export async function processExpiredMessages(
         continue;
       }
       if (record.status !== "Expired") {
-        const alreadyExpired = toSepolia
-          ? await clients.sepolia.readContract({ address: config.sepoliaLiquidityVault, abi: sepoliaVaultAbi, functionName: "expiredByMessage", args: [messageHash] })
+        const alreadyExpired = outbound
+          ? await remoteRpc.readContract({ address: remote.liquidityVault, abi: remoteVaultAbi, functionName: "expiredByMessage", args: [messageHash] })
           : await clients.minerva.readContract({ address: config.minervaNativeBridgeVault, abi: minervaNativeVaultAbi, functionName: "expiredInboundMessages", args: [messageHash] });
         if (alreadyExpired) {
           markExpired(record);
-        } else if (toSepolia) {
-          const { account, wallet } = sepoliaWallet(config);
-          const request = await destinationClient.simulateContract({
+        } else if (outbound) {
+          const { account, wallet } = remoteWallet(remote);
+          const request = await remoteRpc.simulateContract({
             account,
-            address: config.sepoliaLiquidityVault,
-            abi: sepoliaVaultAbi,
+            address: remote.liquidityVault,
+            abi: remoteVaultAbi,
             functionName: "markInboundExpired",
             args: [nativeMessageArgs(record, config)],
           });
           const hash = await wallet.writeContract(request.request);
-          const receipt = await destinationClient.waitForTransactionReceipt({ hash });
-          if (receipt.status !== "success") throw new Error(`markInboundExpired reverted on Sepolia: ${hash}`);
+          const receipt = await remoteRpc.waitForTransactionReceipt({ hash });
+          if (receipt.status !== "success") throw new Error(`markInboundExpired reverted on ${remote.name}: ${hash}`);
           markExpired(record, hash);
         } else {
           const hash = await sendMinervaPQCall({
@@ -692,8 +761,8 @@ export async function processExpiredMessages(
         }
       }
       // Source-side cancellation with guardian evidence of the destination expiry.
-      if (toSepolia) {
-        const cancelHash = cancelAttestationHash(messageHash, config.sepoliaChainId);
+      if (outbound) {
+        const cancelHash = cancelAttestationHash(messageHash, record.destinationChainId);
         const attestations = await collectGuardianAttestations(cancelHash, minervaGuardianSigners(config));
         const hash = await sendMinervaPQCall({
           client: clients.minerva,
@@ -706,18 +775,18 @@ export async function processExpiredMessages(
         markCancelled(record, hash);
       } else {
         const cancelHash = cancelAttestationHash(messageHash, config.minervaChainId);
-        const attestations = await collectGuardianAttestations(cancelHash, sepoliaGuardianSigners());
-        const { account, wallet } = sepoliaWallet(config);
-        const request = await clients.sepolia.simulateContract({
+        const attestations = await collectGuardianAttestations(cancelHash, remoteGuardianSigners(remote));
+        const { account, wallet } = remoteWallet(remote);
+        const request = await remoteRpc.simulateContract({
           account,
-          address: config.sepoliaDepositAdapter,
-          abi: sepoliaAdapterAbi,
+          address: remote.depositAdapter,
+          abi: remoteAdapterAbi,
           functionName: "cancelDeposit",
           args: [messageHash, attestations],
         });
         const hash = await wallet.writeContract(request.request);
-        const receipt = await clients.sepolia.waitForTransactionReceipt({ hash });
-        if (receipt.status !== "success") throw new Error(`cancelDeposit reverted on Sepolia: ${hash}`);
+        const receipt = await remoteRpc.waitForTransactionReceipt({ hash });
+        if (receipt.status !== "success") throw new Error(`cancelDeposit reverted on ${remote.name}: ${hash}`);
         markCancelled(record, hash);
       }
       touched.push(record);
@@ -729,24 +798,31 @@ export async function processExpiredMessages(
   return touched;
 }
 
-/// Moves settled (executed) deposits from the adapter into vault inventory in the
-/// LP/protocol split recorded at settlement. Permissionless; the relayer does it
-/// after each settlement so Ethereum-side LP inventory is replenished promptly.
-export async function sweepSettledDeposits(clients: BridgeClients, config: BridgeConfig = getBridgeConfigFromEnv()): Promise<Hex | undefined> {
+/// Moves settled (executed) deposits from a remote adapter into its vault inventory in the
+/// LP/protocol split recorded at settlement. Permissionless; the relayer does it after
+/// each settlement so remote-side LP inventory is replenished promptly.
+export async function sweepSettledDeposits(
+  clients: BridgeClients,
+  config: BridgeConfig = getBridgeConfigFromEnv(),
+  remote: RemoteChainConfig = defaultRemoteChain(config),
+): Promise<Hex | undefined> {
+  const client = remoteClient(clients, remote.chainId);
   const [lp, protocol] = await Promise.all([
-    clients.sepolia.readContract({ address: config.sepoliaDepositAdapter, abi: sepoliaAdapterAbi, functionName: "settledLpMRV" }),
-    clients.sepolia.readContract({ address: config.sepoliaDepositAdapter, abi: sepoliaAdapterAbi, functionName: "settledProtocolMRV" }),
+    client.readContract({ address: remote.depositAdapter, abi: remoteAdapterAbi, functionName: "settledLpMRV" }),
+    client.readContract({ address: remote.depositAdapter, abi: remoteAdapterAbi, functionName: "settledProtocolMRV" }),
   ]);
   if (lp + protocol === 0n) return undefined;
-  const { account, wallet } = sepoliaWallet(config);
-  const request = await clients.sepolia.simulateContract({
+  const { account, wallet } = remoteWallet(remote);
+  const request = await client.simulateContract({
     account,
-    address: config.sepoliaDepositAdapter,
-    abi: sepoliaAdapterAbi,
+    address: remote.depositAdapter,
+    abi: remoteAdapterAbi,
     functionName: "sweepSettledToVault",
   });
   const hash = await wallet.writeContract(request.request);
-  const receipt = await clients.sepolia.waitForTransactionReceipt({ hash });
-  if (receipt.status !== "success") throw new Error(`sweepSettledToVault reverted: ${hash}`);
+  const receipt = await client.waitForTransactionReceipt({ hash });
+  if (receipt.status !== "success") throw new Error(`sweepSettledToVault reverted on ${remote.name}: ${hash}`);
   return hash;
 }
+
+export { createPublicClient };
