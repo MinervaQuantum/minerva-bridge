@@ -1,0 +1,43 @@
+# Netlify build config — Minerva bridge
+# pnpm monorepo (pnpm-workspace.yaml: packages/* services/* apps/*); the
+# deployed site is the Next.js app at apps/web (@minerva-bridge/web).
+# Monorepo guide: https://docs.netlify.com/configure-builds/monorepos/
+
+[build]
+  # No `base` on purpose: build from the repo root so `pnpm install` resolves the
+  # whole workspace and the @minerva-bridge/* workspace deps link, then build only
+  # the web app. publish points the Next.js runtime at that app's .next output.
+  command = "pnpm --filter @minerva-bridge/web build"
+  publish  = "apps/web/.next"
+
+[build.environment]
+  NODE_VERSION = "20"
+  # pnpm version comes from root package.json "packageManager" (pnpm@10.18.2) via corepack.
+
+# Next.js runtime: SSR, image optimization, and the metadata routes
+# (/icon.png, /opengraph-image.png, /twitter-image.png). Netlify auto-installs
+# this when it detects Next.js; pinned here for clarity.
+[[plugins]]
+  package = "@netlify/plugin-nextjs"
+
+# --- Frontend environment variables ------------------------------------------
+# Every var the app reads is NEXT_PUBLIC_* → inlined into the client bundle at
+# BUILD time. Set real values BEFORE the build — either uncomment below, or in
+# Site settings → Environment variables — and redeploy to change them.
+# (Placeholders shown; replace with your real endpoints.)
+#
+# [context.production.environment]
+#   # Real HTTPS indexer — fixes "AVAILABLE LIQUIDITY: —" and server-side quotes.
+#   # Default is http://127.0.0.1:18701, which an HTTPS site can't reach.
+#   NEXT_PUBLIC_BRIDGE_API_URL  = "https://indexer.bridge.minervachain.org"
+#
+#   # Real WalletConnect/Reown project id (free: cloud.walletconnect.com).
+#   # Clears the api.web3modal.org 403s and enables mobile/QR wallets.
+#   NEXT_PUBLIC_WC_PROJECT_ID   = "your-walletconnect-project-id"
+#
+#   # Dedicated RPCs (public defaults are rate-limited/flaky).
+#   NEXT_PUBLIC_SEPOLIA_RPC_URL = "https://sepolia.infura.io/v3/<key>"
+#   NEXT_PUBLIC_MINERVA_RPC_URL = "https://testnet.minervachain.org/rpc"
+#
+#   # Canonical URL for OG/canonical metadata.
+#   NEXT_PUBLIC_SITE_URL        = "https://bridge.minervachain.org"

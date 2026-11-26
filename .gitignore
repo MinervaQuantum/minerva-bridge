@@ -1,0 +1,14 @@
+node_modules
+.turbo
+dist
+.next
+out
+cache
+broadcast
+coverage
+.env
+.env.local
+.env.*.local
+artifacts
+data
+*.tsbuildinfo

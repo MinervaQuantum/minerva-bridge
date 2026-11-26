@@ -1,0 +1,17 @@
+{
+  "name": "@minerva-bridge/bridge-monitor",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "src/index.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "NODE_ENV=test tsx src/index.test.ts",
+    "dev": "tsx src/index.ts"
+  },
+  "dependencies": {
+    "@minerva-bridge/bridge-config": "workspace:*"
+  }
+}

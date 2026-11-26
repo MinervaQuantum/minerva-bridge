@@ -1,0 +1,36 @@
+{
+  "network": "sepolia",
+  "chainId": 11155111,
+  "deployedAt": "2026-05-17T02:09:14Z",
+  "deployer": "0x44bc5132ce78700fF8202c3C9E2f866C8D091662",
+  "ethereumMRV": "0x5987384F96b17B00571696141192Bdc91CcDAA84",
+  "contracts": {
+    "rewardDistributor": "0x5520e65eC4357D11682f938389E7D36076e4b25D",
+    "vault": "0x3d6431d798C5A655a3c96C922421b8BBBdD370bc",
+    "messageRegistry": "0x09ddCdd8EaE818a2bC546B532Fa76bd7263D9c23",
+    "guardianManager": "0x8d335Caae901295B8b72C6E7013EB18B362c77b8",
+    "feeCollector": "0x7E4D20E049ffA1c3116aee230286a18bE494E6c4",
+    "sepoliaDepositAdapter": "0x0bBEF7baBc1b7692a1191Bf6daBFF3D662a6327a"
+  },
+  "safety": {
+    "withdrawalCooldownSeconds": "604800",
+    "epochLengthSeconds": "604800",
+    "maxSingleReleaseMrvWei": "100000000000000000000000",
+    "dailyReleaseCapMrvWei": "500000000000000000000000"
+  },
+  "admin": {
+    "sepoliaSafe": {
+      "address": "0x5B78cd35D784F5Bb3c961C6c32FBA9745532Fb2e",
+      "threshold": 2,
+      "owners": [
+        "0x44bc5132ce78700fF8202c3C9E2f866C8D091662",
+        "0xcEeaf724776c3eF478D9052b862C2038Dcb741C6",
+        "0xD50D4ed8bbC521344c48950D2897fB286d143075"
+      ],
+      "safeVersion": "1.4.1",
+      "singleton": "0x41675C099F32341bf84BFc5382aF534df5C7461a",
+      "proxyFactory": "0x4e1DCf7AD4e460CfD30791CCC4F9c8a4f820ec67",
+      "fallbackHandler": "0xfd0732Dc9E303f09fCEf3a7388Ad10A83459Ec99"
+    }
+  }
+}

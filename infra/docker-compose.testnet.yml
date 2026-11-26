@@ -1,0 +1,30 @@
+name: minerva-bridge-testnet
+
+services:
+  postgres:
+    restart: unless-stopped
+    volumes:
+      - ../data/testnet/postgres:/var/lib/postgresql/data
+
+  redis:
+    restart: unless-stopped
+
+  bridge-relayer:
+    restart: unless-stopped
+    env_file:
+      - ../.env.testnet.local
+    environment:
+      CI: "true"
+      RELAYER_MODE: execute
+      RELAYER_WATCHERS_ENABLED: "1"
+      RELAYER_STATE_BACKEND: postgres
+      RELAYER_STATE_FILE: /repo/data/testnet/bridge-relayer/state.json
+      RELAYER_DB_URL: postgres://minerva:minerva@postgres:5432/minerva_bridge
+      DATABASE_URL: postgres://minerva:minerva@postgres:5432/minerva_bridge
+      MINERVA_PQ_SERVICE_KEYS_FILE: /repo/data/private/pq-service-keys.json
+      SEPOLIA_CONFIRMATIONS: "32"
+      MINERVA_CONFIRMATIONS: "50"
+    volumes:
+      - ..:/repo
+    ports:
+      - "127.0.0.1:18700:18700"

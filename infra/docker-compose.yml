@@ -1,0 +1,85 @@
+name: minerva-bridge
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: minerva
+      POSTGRES_PASSWORD: minerva
+      POSTGRES_DB: minerva_bridge
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - ../data/postgres:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7
+    ports:
+      - "127.0.0.1:6379:6379"
+
+  bridge-relayer:
+    image: node:20
+    working_dir: /repo
+    volumes:
+      - ..:/repo
+    command: sh -lc "corepack enable && pnpm install --frozen-lockfile && pnpm relayer:dev"
+    env_file:
+      - ../.env.example
+    ports:
+      - "127.0.0.1:18700:18700"
+    depends_on:
+      - postgres
+      - redis
+
+  bridge-indexer:
+    image: node:20
+    working_dir: /repo
+    volumes:
+      - ..:/repo
+    command: sh -lc "corepack enable && pnpm install --frozen-lockfile && pnpm indexer:dev"
+    env_file:
+      - ../.env.example
+    ports:
+      - "127.0.0.1:18701:18701"
+    depends_on:
+      - postgres
+
+  bridge-monitor:
+    image: node:20
+    working_dir: /repo
+    volumes:
+      - ..:/repo
+    command: sh -lc "corepack enable && pnpm install --frozen-lockfile && pnpm monitor:dev"
+    env_file:
+      - ../.env.example
+    ports:
+      - "127.0.0.1:18702:18702"
+    depends_on:
+      - bridge-relayer
+      - bridge-indexer
+
+  epoch-finalizer:
+    image: node:20
+    working_dir: /repo
+    volumes:
+      - ..:/repo
+    command: sh -lc "corepack enable && pnpm install --frozen-lockfile && pnpm epoch-finalizer:dev"
+    env_file:
+      - ../.env.example
+    ports:
+      - "127.0.0.1:18703:18703"
+    depends_on:
+      - postgres
+
+  web:
+    image: node:20
+    working_dir: /repo
+    volumes:
+      - ..:/repo
+    command: sh -lc "corepack enable && pnpm install --frozen-lockfile && pnpm web:dev"
+    env_file:
+      - ../.env.example
+    ports:
+      - "127.0.0.1:3040:3040"
+    depends_on:
+      - bridge-indexer
