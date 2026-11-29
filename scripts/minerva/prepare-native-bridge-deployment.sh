@@ -21,6 +21,8 @@ require_command node
 set -a
 source "$ENV_FILE"
 set +a
+source "$ROOT_DIR/scripts/lib/load-secrets.sh"
+load_bridge_secrets
 
 : "${MINERVA_CHAIN_ID:=77137}"
 : "${SEPOLIA_CHAIN_ID:=11155111}"

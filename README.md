@@ -35,11 +35,17 @@ pnpm typecheck
 pnpm test
 BRIDGE_REMOTE_CHAIN=robinhood-testnet pnpm deploy:remote -- --broadcast
 BRIDGE_REMOTE_CHAIN=robinhood-testnet pnpm deploy:remote-adapter -- --broadcast
+BRIDGE_REMOTE_CHAIN=robinhood-testnet pnpm seed:remote-liquidity
 MINERVA_BRIDGE_REMOTE_CHAINS=46630:<mrv>,11155111:<mrv> MINERVA_EOA_TXS=0 pnpm deploy:minerva-native:genesis
+pnpm devnet:bridge          # local Minerva devnet with the vault at genesis (../network checkout)
 pnpm bridge:e2e:testnet
 BRIDGE_E2E_EXECUTE=1 pnpm bridge:e2e:testnet
 pnpm web:dev
 ```
+
+Deployer and relayer keys are read from `~/.minerva/bridge-deployer.env` (or
+`MINERVA_BRIDGE_SECRETS_FILE`), never from the env file in the repo. `docs/deployment-guide.md`
+walks through the Robinhood Chain Testnet exercise step by step.
 
 ## Security Boundary
 

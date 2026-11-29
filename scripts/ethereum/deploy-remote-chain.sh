@@ -114,6 +114,8 @@ require_command node
 set -a
 source "$ENV_FILE"
 set +a
+source "$ROOT_DIR/scripts/lib/load-secrets.sh"
+load_bridge_secrets
 
 if [[ "$CHAIN_KEY" == "sepolia" ]]; then
   RPC_URL="$(env_or "${PREFIX}_RPC_URL" SEPOLIA_RPC_URL ETHEREUM_RPC_URL)" || fail "SEPOLIA_RPC_URL is required"

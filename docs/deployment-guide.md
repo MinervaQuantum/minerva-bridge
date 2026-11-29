@@ -46,6 +46,38 @@ The relayer treats a Robinhood deposit as final only when the node's `finalized`
 (about 20 minutes). Public RPCs cap `eth_getLogs` spans; the relayer scans in
 `BRIDGE_ROBINHOOD_TESTNET_MAX_LOG_RANGE_BLOCKS` chunks (50,000 accepted on 2026-11-26).
 
+#### Exercising the testnet end to end
+
+The live Minerva testnet has no vault code yet, so the Robinhood Chain Testnet path is exercised
+against a local Minerva devnet whose genesis carries the bridge. Keys stay outside the repo:
+the scripts read `~/.minerva/bridge-deployer.env` (or `MINERVA_BRIDGE_SECRETS_FILE`) for
+`ETHEREUM_DEPLOYER_PRIVATE_KEY`, `ETHEREUM_DEPLOYER_ADDRESS` and any `BRIDGE_<KEY>_*` key the env
+file leaves unset. The deployer needs testnet ETH on Robinhood Chain Testnet; the official faucet
+(`https://faucet.testnet.chain.robinhood.com`, 0.01 ETH per address per day) runs behind a browser
+check, so claim it by hand.
+
+```sh
+# .env.testnet.local: MINERVA_CHAIN_ID=77137, MINERVA_RPC_URL=http://127.0.0.1:8545,
+# BRIDGE_REMOTE_CHAINS=robinhood-testnet, MINERVA_RELAYER_PQ_SEED=<devnet PQ seed>
+BRIDGE_DEPLOY_TEST_MRV=1 pnpm deploy:robinhood-testnet                 # dry run
+BRIDGE_DEPLOY_TEST_MRV=1 pnpm deploy:robinhood-testnet -- --broadcast  # MockMRV + bridge contracts
+pnpm deploy:robinhood-testnet-adapter -- --broadcast
+BRIDGE_SEED_MINT_TEST_MRV=1 pnpm seed:robinhood-testnet-liquidity      # ERC-20 side liquidity
+# MINERVA_BRIDGE_REMOTE_CHAINS=46630:<BRIDGE_ROBINHOOD_TESTNET_MRV_TOKEN> in .env.testnet.local
+pnpm devnet:bridge                                                     # devnet with the vault at genesis
+pnpm bridge:e2e:testnet                                                # dry run against both chains
+BRIDGE_E2E_EXECUTE=1 BRIDGE_E2E_MINT_TEST_MRV=1 pnpm bridge:e2e:testnet
+pnpm devnet:bridge:stop
+```
+
+`pnpm devnet:bridge` works on copies under `artifacts/minerva-devnet-bridge/`, never on the tracked
+devnet genesis. The executing run deposits ERC-20 MRV on Robinhood Chain Testnet, waits for the
+real `finalized` tag (expect 20 to 30 minutes; `BRIDGE_E2E_FINALITY_TIMEOUT_SECONDS` caps it),
+releases native MRV on the devnet, then locks native MRV with `lockNativeMRVTo(46630, ...)` and
+releases ERC-20 MRV back on Robinhood. Contracts deployed this way are bound to Minerva chain id
+77137; pairing with the live testnet (77138) later means running the two deploy commands again
+with `MINERVA_CHAIN_ID=77138`.
+
 ## Ethereum Sepolia
 
 The Sepolia liquidity contracts are already deployed:
