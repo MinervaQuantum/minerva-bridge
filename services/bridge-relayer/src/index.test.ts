@@ -269,6 +269,31 @@ assert.equal(hydrated.chainHeads.get(77138)?.latestBlock, 200);
   const { executedAttestationHash } = await import("./attestations.js");
   assert.equal(executedAttestationHash(hash, 77137, 5_000_000_000_000_000_000n), "0xbee6059b210ae1789bb6fd8312be3c251acc7d1c774e357bf6fee85c8ce1fd49");
 }
+// ML-DSA-65 guardian attestations: abi.encode(keyHash, signature), ascending key-hash order,
+// de-duplicated, and verifiable with the guardian's public key under the bridge context.
+{
+  const { collectGuardianAttestations, pqSignerFromSeed } = await import("./attestations.js");
+  const { decodePQGuardianAttestation, pqGuardianKeyHash, MINERVA_GUARDIAN_PQ_CONTEXT } = await import("@minerva-bridge/bridge-config");
+  const { verifyMLDSA65 } = await import("@minerva-bridge/minerva-pq-tx");
+  const a = pqSignerFromSeed("0x00000000000000000000000000000000000000000000000000000000000000a1");
+  const b = pqSignerFromSeed("0x00000000000000000000000000000000000000000000000000000000000000b2");
+  assert.equal(a.keyHash, pqGuardianKeyHash(a.publicKey));
+  const hash = "0x2222222222222222222222222222222222222222222222222222222222222222";
+  const blobs = await collectGuardianAttestations(hash, [b, a, a]);
+  assert.equal(blobs.length, 2);
+  const decoded = blobs.map(decodePQGuardianAttestation);
+  assert.equal(decoded[0].keyHash < decoded[1].keyHash, true);
+  const byHash = new Map([[a.keyHash, a], [b.keyHash, b]]);
+  for (const { keyHash, signature } of decoded) {
+    const signer = byHash.get(keyHash);
+    assert.ok(signer, "attestation names a known guardian");
+    assert.equal((signature.length - 2) / 2, 3309);
+    assert.equal(verifyMLDSA65(hash, signer.publicKey, signature, { context: MINERVA_GUARDIAN_PQ_CONTEXT }), true);
+    // The wrong context or another hash does not verify.
+    assert.equal(verifyMLDSA65(hash, signer.publicKey, signature), false);
+    assert.equal(verifyMLDSA65(`0x${"33".repeat(32)}`, signer.publicKey, signature, { context: MINERVA_GUARDIAN_PQ_CONTEXT }), false);
+  }
+}
 {
   const { markExpired, markCancelled, markSourceConfirmed, isTerminalStatus } = await import("./index.js");
   const copy = { ...observedRecord };

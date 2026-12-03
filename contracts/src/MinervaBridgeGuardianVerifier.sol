@@ -2,8 +2,11 @@
 pragma solidity ^0.8.24;
 
 import "./BridgeAccessControl.sol";
+import "./IMinervaBridgeGuardianVerifier.sol";
 
-contract MinervaBridgeGuardianVerifier is BridgeAccessControl {
+/// @notice secp256k1 guardian set for the Minerva vault. Kept for devnets and as the pre-ML-DSA
+/// verifier; `MinervaPQGuardianVerifier` is the post-quantum replacement with the same interface.
+contract MinervaBridgeGuardianVerifier is BridgeAccessControl, IMinervaBridgeGuardianVerifier {
     bytes32 public constant GUARDIAN_MANAGER_ROLE = keccak256("GUARDIAN_MANAGER_ROLE");
 
     enum GuardianMode {
@@ -41,6 +44,10 @@ contract MinervaBridgeGuardianVerifier is BridgeAccessControl {
 
     function guardianCount() external view returns (uint256) {
         return guardians.length;
+    }
+
+    function attestationScheme() external pure returns (string memory) {
+        return "ECDSA-secp256k1";
     }
 
     function verifyAttestation(bytes32 messageHash, bytes[] calldata signatures, address executor)

@@ -31,6 +31,7 @@ import {
   executeReadyBridgeMessages,
   processExpiredMessages,
   reconcileDestinationExecutions,
+  verifyMinervaGuardianScheme,
 } from "./execution.js";
 import { saveConfiguredRelayerStore } from "./persistence.js";
 
@@ -294,11 +295,24 @@ export function startRelayerPolling(params: {
   const clients = params.clients ?? createBridgeClients(config);
   const intervalMs = params.intervalMs ?? config.relayerPollIntervalMs;
   let running = false;
+  let schemeChecked = false;
 
   const tick = async () => {
     if (running) return;
     running = true;
     try {
+      if (!schemeChecked && process.env.RELAYER_MODE === "execute") {
+        // A relayer configured for one guardian scheme must never sign for a verifier of the other:
+        // the attestations would be ignored and every release would revert.
+        const scheme = await verifyMinervaGuardianScheme(clients.minerva, config);
+        if (!scheme.matches) {
+          throw new Error(
+            `MINERVA_GUARDIAN_SCHEME=${config.minervaGuardianScheme} but the verifier at ${config.minervaGuardianVerifier} reports ${scheme.onChain}`,
+          );
+        }
+        schemeChecked = true;
+        console.log(`[minerva-bridge-relayer] Minerva guardian scheme ${scheme.onChain}`);
+      }
       await scanBridgeEvents(params.store, clients, config);
       await refreshBridgeMessageReadiness(params.store, clients, config);
       await reconcileDestinationExecutions(params.store, clients, config);

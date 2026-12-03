@@ -51,7 +51,9 @@ import {
   collectGuardianAttestations,
   executedAttestationHash,
   localGuardianSigners,
+  localPQGuardianSigners,
   signerFromPrivateKey,
+  type GuardianAttester,
   type GuardianSigner,
 } from "./attestations.js";
 
@@ -116,9 +118,37 @@ export function sepoliaGuardianSigners(config: BridgeConfig = getBridgeConfigFro
 
 /// Guardian signers for Minerva-side attestations in threshold mode. In devnet
 /// single-guardian mode the verifier checks the executor, so no signatures are needed.
-function minervaGuardianSigners(config: BridgeConfig): GuardianSigner[] {
+/// With MINERVA_GUARDIAN_SCHEME=mldsa65 the set is ML-DSA-65 keys from
+/// MINERVA_GUARDIAN_PQ_SEEDS and the verifier is MinervaPQGuardianVerifier.
+export function minervaGuardianSigners(config: BridgeConfig): GuardianAttester[] {
   if (config.guardianMode !== "threshold") return [];
+  if (config.minervaGuardianScheme === "mldsa65") return localPQGuardianSigners("MINERVA_GUARDIAN_PQ_SEEDS");
   return localGuardianSigners("MINERVA_GUARDIAN_PRIVATE_KEYS");
+}
+
+/// Gas for a Minerva call that carries guardian attestations. Each ML-DSA-65 verification
+/// costs 250k in the precompile plus ~5.3 KB of calldata per guardian.
+function minervaAttestationGas(config: BridgeConfig, base: bigint): bigint {
+  if (config.minervaGuardianScheme !== "mldsa65") return base;
+  const guardians = BigInt(Math.max(1, minervaGuardianSigners(config).length));
+  return base + guardians * 400_000n;
+}
+
+/// Checks that the configured scheme matches the verifier deployed at MINERVA_GUARDIAN_VERIFIER.
+/// The pre-ML-DSA verifier has no attestationScheme(); a revert there means secp256k1.
+export async function verifyMinervaGuardianScheme(client: PublicClient, config: BridgeConfig): Promise<{ onChain: string; matches: boolean }> {
+  let onChain = "ECDSA-secp256k1";
+  try {
+    onChain = await client.readContract({
+      address: config.minervaGuardianVerifier,
+      abi: parseAbi(["function attestationScheme() view returns (string)"]),
+      functionName: "attestationScheme",
+    });
+  } catch {
+    onChain = "ECDSA-secp256k1";
+  }
+  const wanted = config.minervaGuardianScheme === "mldsa65" ? "ML-DSA-65" : "ECDSA-secp256k1";
+  return { onChain, matches: onChain === wanted };
 }
 
 export interface MinervaPQRelayerKey {
@@ -147,6 +177,8 @@ export interface ExecutionReadiness {
   minervaPQRelayerConfigured: boolean;
   minervaPQRelayerAddress?: HexAddress;
   minervaGuardianMatches?: boolean;
+  minervaGuardianScheme: "ecdsa" | "mldsa65";
+  minervaGuardianSigners: number;
   missing: string[];
 }
 
@@ -382,6 +414,8 @@ export function executionReadiness(config: BridgeConfig = getBridgeConfigFromEnv
     minervaPQRelayerConfigured,
     minervaPQRelayerAddress,
     minervaGuardianMatches,
+    minervaGuardianScheme: config.minervaGuardianScheme,
+    minervaGuardianSigners: minervaGuardianSigners(config).length,
     missing,
   };
 }
@@ -397,7 +431,7 @@ async function sendMinervaPQCall(params: {
 }): Promise<Hex> {
   const key = loadMinervaPQRelayerKey();
   const balance = await params.client.getBalance({ address: key.address });
-  const gas = params.gas ?? BigInt(optionalEnv("MINERVA_RELAYER_PQ_GAS", "MINERVA_BRIDGE_RELEASE_GAS") ?? "1500000");
+  const gas = params.gas ?? BigInt(optionalEnv("MINERVA_RELAYER_PQ_GAS", "MINERVA_BRIDGE_RELEASE_GAS") ?? minervaAttestationGas(params.config, 1_500_000n).toString());
   const gasTipCap = BigInt(optionalEnv("MINERVA_RELAYER_PQ_GAS_TIP_CAP_WEI") ?? "1000000000");
   const gasFeeCap = BigInt(optionalEnv("MINERVA_RELAYER_PQ_GAS_FEE_CAP_WEI") ?? "2000000000");
   if (balance < gas * gasFeeCap) {
@@ -654,7 +688,7 @@ export async function confirmSourceExecutions(
               functionName: "confirmOutboundExecuted",
               args: [messageHash, lpPortion, attestations],
             }),
-            gas: 400_000n,
+            gas: minervaAttestationGas(config, 400_000n),
             label: "confirmOutboundExecuted",
           });
           markSourceConfirmed(record, hash);
@@ -792,7 +826,7 @@ export async function processExpiredMessages(
           config,
           to: config.minervaNativeBridgeVault,
           data: encodeFunctionData({ abi: minervaNativeVaultAbi, functionName: "cancelOutbound", args: [messageHash, attestations] }),
-          gas: 400_000n,
+          gas: minervaAttestationGas(config, 400_000n),
           label: "cancelOutbound",
         });
         markCancelled(record, hash);

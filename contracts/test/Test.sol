@@ -12,6 +12,7 @@ interface Vm {
     function sign(uint256 privateKey, bytes32 digest) external pure returns (uint8 v, bytes32 r, bytes32 s);
     function addr(uint256 privateKey) external pure returns (address);
     function load(address target, bytes32 slot) external view returns (bytes32);
+    function etch(address target, bytes calldata newRuntimeBytecode) external;
 }
 
 contract Test {

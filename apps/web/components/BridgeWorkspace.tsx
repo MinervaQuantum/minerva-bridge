@@ -252,7 +252,7 @@ function StatusView() {
       <section className="card">
         <h2>Developer Diagnostics</h2>
         <div className="rows">
-          <div className="row"><span>Minerva vault</span><strong className="mono">0xda32fDd8f5C7B867f21FB5743EB06E779Afc4abF</strong></div>
+          <div className="row"><span>Minerva vault</span><strong className="mono">0x3Fb3777e302e2d9bfea2C70F7BC70fC43ee8682b</strong></div>
           <div className="row"><span>Robinhood Chain Testnet vault</span><strong className="mono">0xd61cefD46eA650325Cf998387E8d7e9019d66106</strong></div>
           <div className="row"><span>Deposit adapter</span><strong className="mono">0xA0062579a7Ad9029714821570b317399BcC4beC9</strong></div>
           <div className="row"><span>Deployment records</span><strong className="mono">bridge/deployments/</strong></div>

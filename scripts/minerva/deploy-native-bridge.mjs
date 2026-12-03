@@ -136,11 +136,37 @@ const relayerAddress = getAddress(process.env.MINERVA_RELAYER_PQ_ADDRESS ?? (pro
 
 const guardianMode = env("GUARDIAN_MODE", "devnet_single");
 if (!["devnet_single", "threshold"].includes(guardianMode)) fail("GUARDIAN_MODE must be devnet_single or threshold");
-const guardians = guardianMode === "threshold"
-  ? env("MINERVA_GUARDIAN_ADDRESSES").split(",").map((entry) => getAddress(entry.trim()))
-  : [relayerAddress];
+// ecdsa: MinervaBridgeGuardianVerifier (secp256k1 addresses). mldsa65: MinervaPQGuardianVerifier,
+// guardians are ML-DSA-65 public keys (from MINERVA_GUARDIAN_PQ_PUBLIC_KEYS, or derived from the
+// seeds in MINERVA_GUARDIAN_PQ_SEEDS when those are on this machine) identified by keccak256(key).
+const guardianScheme = env("MINERVA_GUARDIAN_SCHEME", "ecdsa");
+if (!["ecdsa", "mldsa65"].includes(guardianScheme)) fail("MINERVA_GUARDIAN_SCHEME must be ecdsa or mldsa65");
+if (guardianScheme === "mldsa65" && guardianMode !== "threshold") fail("MINERVA_GUARDIAN_SCHEME=mldsa65 needs GUARDIAN_MODE=threshold (the PQ verifier has no single-guardian mode)");
+const PQ_GUARDIAN_CONTEXT = "MINERVA_BRIDGE_GUARDIAN_V1";
+const pqGuardianSeeds = (process.env.MINERVA_GUARDIAN_PQ_SEEDS ?? "").split(",").map((entry) => entry.trim()).filter(Boolean);
+const pqGuardianKeys = guardianScheme === "mldsa65"
+  ? (process.env.MINERVA_GUARDIAN_PQ_PUBLIC_KEYS
+      ? process.env.MINERVA_GUARDIAN_PQ_PUBLIC_KEYS.split(",").map((entry) => entry.trim()).filter(Boolean)
+      : pqGuardianSeeds.map((seed) => {
+          if (!/^0x[0-9a-fA-F]{64}$/.test(seed)) fail("MINERVA_GUARDIAN_PQ_SEEDS entries must be 32-byte hex seeds");
+          return pq.generateMLDSA65KeyPair(seed).publicKey;
+        }))
+  : [];
+for (const key of pqGuardianKeys) {
+  if (!/^0x[0-9a-fA-F]{3904}$/.test(key)) fail("ML-DSA-65 guardian public keys must be 1952 bytes of hex");
+}
+if (guardianScheme === "mldsa65" && pqGuardianKeys.length === 0) fail("MINERVA_GUARDIAN_PQ_PUBLIC_KEYS or MINERVA_GUARDIAN_PQ_SEEDS is required for the ML-DSA-65 guardian set");
+const guardians = guardianScheme === "mldsa65"
+  ? pqGuardianKeys.map((key) => keccak256(key))
+  : guardianMode === "threshold"
+    ? env("MINERVA_GUARDIAN_ADDRESSES").split(",").map((entry) => getAddress(entry.trim()))
+    : [relayerAddress];
+if (new Set(guardians).size !== guardians.length) fail("duplicate guardian in the set");
 const threshold = guardianMode === "threshold" ? Number(env("MINERVA_GUARDIAN_THRESHOLD", "2")) : 1;
 if (threshold < 1 || threshold > guardians.length) fail(`guardian threshold ${threshold} does not fit ${guardians.length} guardians`);
+// --replace-vault: deploy a new vault even when one exists (needed once to move off a vault
+// without setGuardianVerifier); the message registry is kept so outbound nonces stay monotonic.
+const replaceVault = process.argv.includes("--replace-vault");
 
 const remoteChains = env("MINERVA_BRIDGE_REMOTE_CHAINS").split(",").map((entry) => {
   const [id, asset] = entry.trim().split(":");
@@ -258,7 +284,52 @@ const verifierAbi = parseAbi([
   "function threshold() view returns (uint256)",
   "function guardianMode() view returns (uint8)",
   "function isGuardian(address) view returns (bool)",
+  "function isGuardianKey(bytes32) view returns (bool)",
+  "function attestationScheme() view returns (string)",
+  "function verifyAttestation(bytes32 messageHash, bytes[] attestations, address executor) view returns (bool)",
 ]);
+const vaultVerifierAbi = parseAbi([
+  "function guardianVerifier() view returns (address)",
+  "function setGuardianVerifier(address newVerifier)",
+  "function setPauseState(bool globalPaused, bool locksPaused, bool releasesPaused, bool refundsPaused, bool refundOnlyMode)",
+]);
+const wantedScheme = guardianScheme === "mldsa65" ? "ML-DSA-65" : "ECDSA-secp256k1";
+
+async function verifierScheme(address) {
+  try {
+    return await call(address, verifierAbi, "attestationScheme");
+  } catch {
+    return "ECDSA-secp256k1"; // the first verifier has no attestationScheme()
+  }
+}
+
+// Signs `hash` with every local guardian seed and asks the deployed verifier for its verdict,
+// proving the node precompile, the context and the attestation encoding agree before the vault
+// trusts the new set. Skipped when the seeds are not on this machine.
+async function checkPQQuorumOnChain(verifier) {
+  if (pqGuardianSeeds.length === 0) {
+    log("guardian seeds not on this machine; skipping the on-chain quorum check");
+    return;
+  }
+  const attestationsFor = (hash) =>
+    pqGuardianSeeds
+      .map((seed) => pq.generateMLDSA65KeyPair(seed))
+      .map((pair) => ({ keyHash: keccak256(pair.publicKey), pair }))
+      .sort((a, b) => (a.keyHash.toLowerCase() < b.keyHash.toLowerCase() ? -1 : 1))
+      .map(({ keyHash, pair }) =>
+        encodeAbiParameters(
+          [{ type: "bytes32" }, { type: "bytes" }],
+          [keyHash, pq.signMLDSA65(hash, pair.privateKey, { context: PQ_GUARDIAN_CONTEXT })],
+        ),
+      );
+  const probe = keccak256(toHex(`minerva-bridge-guardian-probe-${Date.now()}`));
+  const quorum = await call(verifier, verifierAbi, "verifyAttestation", [probe, attestationsFor(probe), admin.address]);
+  if (!quorum) fail("the deployed PQ verifier rejected a locally signed quorum; check seeds, context and precompile");
+  const other = keccak256(toHex("another hash"));
+  const forged = await call(verifier, verifierAbi, "verifyAttestation", [other, attestationsFor(probe), admin.address]);
+  if (forged) fail("the deployed PQ verifier accepted signatures over a different hash");
+  log(`on-chain quorum check passed: ${pqGuardianSeeds.length} ML-DSA-65 signatures verified by the precompile, forged hash rejected`);
+}
 
 async function main() {
   const liveChainId = Number(await rpc("eth_chainId"));
@@ -267,7 +338,7 @@ async function main() {
   log(`treasury ${treasury.address} balance ${formatMrv(await balanceOf(treasury.address))} MRV`);
   log(`admin    ${admin.address} balance ${formatMrv(await balanceOf(admin.address))} MRV`);
   log(`relayer  ${relayerAddress} balance ${formatMrv(await balanceOf(relayerAddress))} MRV`);
-  log(`guardian mode ${guardianMode}, threshold ${threshold} of ${guardians.length}: ${guardians.join(", ")}`);
+  log(`guardian scheme ${wantedScheme}, mode ${guardianMode}, threshold ${threshold} of ${guardians.length}: ${guardians.join(", ")}`);
   for (const remote of remoteChains) log(`remote chain ${remote.chainId} MRV ${remote.asset}${remote === remoteChains[0] ? " (default)" : ""}`);
 
   const required = config.adminGasWei + config.relayerGasWei + config.initialNativeLiquidityWei + 10n * 10n ** 18n;
@@ -304,18 +375,53 @@ async function main() {
   let registry = await reuse("MinervaBridgeMessageRegistry", existing.registry);
   if (!registry) registry = (await deploy(admin, "MinervaBridgeMessageRegistry", [{ type: "address" }], [admin.address], 2_500_000n)).address;
 
-  let verifier = await reuse("MinervaBridgeGuardianVerifier", existing.verifier);
-  if (!verifier) {
-    verifier = (await deploy(
-      admin,
-      "MinervaBridgeGuardianVerifier",
-      [{ type: "address" }, { type: "address[]" }, { type: "uint256" }, { type: "uint8" }],
-      [admin.address, guardians, BigInt(threshold), guardianMode === "threshold" ? 1 : 0],
-      2_500_000n,
-    )).address;
+  let verifier = await reuse(guardianScheme === "mldsa65" ? "MinervaPQGuardianVerifier" : "MinervaBridgeGuardianVerifier", existing.verifier);
+  if (verifier && (await verifierScheme(verifier)) !== wantedScheme) {
+    log(`verifier ${verifier} is ${await verifierScheme(verifier)}, the plan wants ${wantedScheme}; deploying a new one`);
+    verifier = undefined;
   }
+  if (!verifier) {
+    if (guardianScheme === "mldsa65") {
+      // 3 keys x 1952 bytes of storage: ~1.3M gas per guardian on top of the code.
+      verifier = (await deploy(
+        admin,
+        "MinervaPQGuardianVerifier",
+        [{ type: "address" }, { type: "bytes[]" }, { type: "uint256" }],
+        [admin.address, pqGuardianKeys, BigInt(threshold)],
+        3_000_000n + 1_600_000n * BigInt(pqGuardianKeys.length),
+      )).address;
+    } else {
+      verifier = (await deploy(
+        admin,
+        "MinervaBridgeGuardianVerifier",
+        [{ type: "address" }, { type: "address[]" }, { type: "uint256" }, { type: "uint8" }],
+        [admin.address, guardians, BigInt(threshold), guardianMode === "threshold" ? 1 : 0],
+        2_500_000n,
+      )).address;
+    }
+  }
+  if (broadcast && guardianScheme === "mldsa65") await checkPQQuorumOnChain(verifier);
 
-  let vault = await reuse("MinervaNativeBridgeVault", existing.vault);
+  let vault = replaceVault ? undefined : await reuse("MinervaNativeBridgeVault", existing.vault);
+  if (replaceVault && existing.vault && (await codeAt(existing.vault)) !== "0x") {
+    log(`--replace-vault: the vault at ${existing.vault} is retired; its registry ${registry} is kept`);
+  }
+  if (vault) {
+    const currentVerifier = getAddress(await call(vault, vaultVerifierAbi, "guardianVerifier"));
+    if (!verifier || currentVerifier !== verifier) {
+      // Point the existing vault at the new guardian set. Vaults deployed before
+      // setGuardianVerifier existed revert here; those need --replace-vault. The dry run
+      // simulates the call with the current verifier to find out which case this is.
+      const data = encodeFunctionData({ abi: vaultVerifierAbi, functionName: "setGuardianVerifier", args: [verifier ?? currentVerifier] });
+      try {
+        await rpc("eth_call", [{ from: admin.address, to: vault, data }, "latest"]);
+      } catch (error) {
+        fail(`vault ${vault} cannot switch verifier (${error instanceof Error ? error.message : String(error)}); re-run with --replace-vault to deploy a new vault on the same registry`);
+      }
+      if (broadcast) await send(admin, { to: vault, data, gas: 200_000n, label: `point vault at guardian verifier ${verifier}` });
+      else log(`plan: point vault ${vault} at the new guardian verifier (setGuardianVerifier)`);
+    }
+  }
   if (!vault) {
     if (!broadcast) {
       log("plan: deploy MinervaNativeBridgeVault (registry and verifier addresses known after their deploys)");
@@ -389,8 +495,18 @@ async function main() {
     availableNativeLiquidity: await call(vault, vaultAbi, "availableNativeLiquidity"),
     guardianCount: await call(verifier, verifierAbi, "guardianCount"),
     threshold: await call(verifier, verifierAbi, "threshold"),
-    guardianMode: await call(verifier, verifierAbi, "guardianMode"),
+    guardianMode: guardianScheme === "mldsa65" ? 1 : await call(verifier, verifierAbi, "guardianMode"),
+    guardianScheme: await verifierScheme(verifier),
+    vaultVerifier: getAddress(await call(vault, vaultVerifierAbi, "guardianVerifier")),
   };
+  if (checks.guardianScheme !== wantedScheme) fail(`verifier reports ${checks.guardianScheme}, expected ${wantedScheme}`);
+  if (checks.vaultVerifier !== verifier) fail(`vault points at verifier ${checks.vaultVerifier}, expected ${verifier}`);
+  for (const guardian of guardians) {
+    const member = guardianScheme === "mldsa65"
+      ? await call(verifier, verifierAbi, "isGuardianKey", [guardian])
+      : await call(verifier, verifierAbi, "isGuardian", [guardian]);
+    if (!member) fail(`guardian ${guardian} is not in the deployed set`);
+  }
   for (const remote of remoteChains) {
     const asset = await call(vault, vaultAbi, "remoteAssets", [remote.chainId]);
     if (getAddress(asset) !== remote.asset) fail(`vault registered ${asset} for chain ${remote.chainId}, expected ${remote.asset}`);
@@ -408,6 +524,7 @@ async function main() {
     bridgeAdmin: admin.address,
     bridgeRelayer: relayerAddress,
     guardianMode,
+    guardianScheme: checks.guardianScheme,
     guardians,
     threshold,
     contracts: { messageRegistry: registry, guardianVerifier: verifier, nativeBridgeVault: vault },
@@ -425,6 +542,13 @@ async function main() {
   mkdirSync(deploymentsDir, { recursive: true });
   const recordFile = resolve(deploymentsDir, `${network}.json`);
   writeFileSync(recordFile, `${JSON.stringify(record, null, 2)}\n`);
+  if (guardianScheme === "mldsa65") {
+    // The 1952-byte public keys live next to the record so anyone can re-derive the key hashes
+    // and verify guardian signatures off-chain; the record itself stays small for the web bundle.
+    const keysFile = resolve(deploymentsDir, `${network}-guardians.json`);
+    writeFileSync(keysFile, `${JSON.stringify({ network, chainId, scheme: checks.guardianScheme, context: PQ_GUARDIAN_CONTEXT, verifier, threshold, guardians: pqGuardianKeys.map((publicKey) => ({ keyHash: keccak256(publicKey), publicKey })) }, null, 2)}\n`);
+    log(`wrote ${keysFile}`);
+  }
 
   setEnvValue(envFile, "MINERVA_BRIDGE_ADDRESS", vault);
   setEnvValue(envFile, "MINERVA_NATIVE_BRIDGE_VAULT", vault);
@@ -434,7 +558,7 @@ async function main() {
   setEnvValue(envFile, "MINERVA_BRIDGE_GUARDIAN_ADDRESS", relayerAddress);
 
   log(`registry ${registry}`);
-  log(`guardian verifier ${verifier} (mode ${checks.guardianMode === 1 ? "threshold" : "devnet_single"}, ${checks.threshold} of ${checks.guardianCount})`);
+  log(`guardian verifier ${verifier} (${checks.guardianScheme}, mode ${Number(checks.guardianMode) === 1 ? "threshold" : "devnet_single"}, ${checks.threshold} of ${checks.guardianCount})`);
   log(`native vault ${vault} (chain ${checks.vaultChainId}, default remote ${checks.defaultRemoteChainId}, liquidity ${formatMrv(checks.availableNativeLiquidity)} MRV)`);
   log(`wrote ${recordFile} and updated ${envFile}`);
 }

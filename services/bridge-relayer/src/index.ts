@@ -362,6 +362,7 @@ export function relayerStatus() {
     },
     fastLane: { ...describeFastLane(config), exposureWei: fastLaneExposureWei(relayerStore).toString() },
     guardianMode: config.guardianMode,
+    guardianScheme: config.minervaGuardianScheme === "mldsa65" ? "ML-DSA-65" : "ECDSA-secp256k1",
     idempotency: "message-hash keyed jobs",
     reorgHandling: "the source receipt is re-read right before every release; a missing, reverted or moved transaction is never paid",
     cancellation: "guardian-attested after the destination records expiry; no timer-based refunds",

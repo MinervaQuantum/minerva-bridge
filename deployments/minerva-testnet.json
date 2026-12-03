@@ -1,22 +1,23 @@
 {
   "network": "minerva-testnet",
   "chainId": 77138,
-  "deployedAt": "2026-12-03T09:36:09.708Z",
+  "deployedAt": "2026-12-03T22:44:26.580Z",
   "deploymentMode": "runtime-pq-create",
   "deployer": "0xeFb69f63b065c268e4784eEaAC274F11A9c4DeD9",
   "bridgeAdmin": "0xeFb69f63b065c268e4784eEaAC274F11A9c4DeD9",
   "bridgeRelayer": "0x7D299e92BBBB91391e76c0Be61C199BEf8099B05",
   "guardianMode": "threshold",
+  "guardianScheme": "ML-DSA-65",
   "guardians": [
-    "0x77d38cBcf7C54D6ef23eBbAfe2cc69b0925D639E",
-    "0x038F201bE78686a01Aa8f54a013b6eC85ccbBE8a",
-    "0x9790e3B3abDff6EBb6A68B405d2205cefFCdBa0f"
+    "0xf684883b7df1632751306a525491a7136a8b6e2464276bf44d0022d06448d291",
+    "0xe8140411aac615c1aa81fe6371b75ca10a124b9f42317a3b585f2cb572bb39ff",
+    "0x762c5d755d90983df911882c5a3c277c26ac0e548591fae1c3ebeb4e1da23c4c"
   ],
   "threshold": 2,
   "contracts": {
     "messageRegistry": "0xB5dC041b085407a1c477a351cB6550FB7cA09946",
-    "guardianVerifier": "0xeF5a746d7C5b59Cf069d289c49Aeb47173Bb154c",
-    "nativeBridgeVault": "0xda32fDd8f5C7B867f21FB5743EB06E779Afc4abF"
+    "guardianVerifier": "0x926Bb1D7bB85F279BFC2650F3B437Fbc7Fb3b076",
+    "nativeBridgeVault": "0x3Fb3777e302e2d9bfea2C70F7BC70fC43ee8682b"
   },
   "remoteChains": [
     {

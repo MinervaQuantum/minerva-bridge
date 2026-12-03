@@ -154,6 +154,7 @@ export type RelayerStatus = {
   ok?: boolean;
   mode?: string;
   guardianMode?: string;
+  guardianScheme?: string;
   pendingMessages?: number;
   storedMessages?: number;
   remoteChains?: Array<{ key: RemoteChainKey; name: string; chainId: number; deployed: boolean; finality: string; head: RelayerChainHead | null }>;

@@ -126,6 +126,7 @@ export function bridgeConfigSnapshot() {
       nativeBridgeVault: config.minervaNativeBridgeVault,
       messageRegistry: config.minervaMessageRegistry,
       guardianVerifier: config.minervaGuardianVerifier,
+      guardianScheme: config.minervaGuardianScheme === "mldsa65" ? "ML-DSA-65" : "ECDSA-secp256k1",
     },
     finality: {
       sepoliaConfirmations: confirmationsForQuote(primary.finality),

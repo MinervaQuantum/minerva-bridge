@@ -25,7 +25,7 @@ LP principal can become unavailable while bridge demand consumes Ethereum-side l
 
 - Remote-chain contracts (one set per chain): vault, ETH rewards, message registry, guardian manager, fee collector.
 - Deposit adapter: `MRVBridgeDepositAdapter` emits `MRVBridgeDeposit` for `remote MRV -> Minerva native MRV`; its `localChainId` is written into every message. The first Sepolia adapter emits the older `SepoliaMRVBridgeDeposit` name with the same layout; existing LP deposits remain LP-only.
-- Minerva side: `MinervaNativeBridgeVault`, `MinervaBridgeMessageRegistry`, and `MinervaBridgeGuardianVerifier` handle native MRV locks, releases, nonce tracking, replay protection, refunds, and guardian checks.
+- Minerva side: `MinervaNativeBridgeVault`, `MinervaBridgeMessageRegistry`, and a guardian verifier behind `IMinervaBridgeGuardianVerifier` handle native MRV locks, releases, nonce tracking, replay protection, refunds, and guardian checks. `MinervaPQGuardianVerifier` verifies ML-DSA-65 guardian signatures through the node precompile (`MINERVA_GUARDIAN_SCHEME=mldsa65`); `MinervaBridgeGuardianVerifier` is the secp256k1 predecessor kept for devnets. The vault owner switches sets with `setGuardianVerifier`; the message registry is shared across vault generations so outbound nonces never repeat.
 - Relayer: observes finalized events on Minerva and every active remote chain, constructs bridge messages, gathers attestations, submits executions. Each remote chain has its own RPC client, relayer key, guardian keys and log-scan chunk size.
 - Indexer/API: exposes bridge liquidity, user positions, message status, reward epochs, and health.
 - Monitor/finalizer: tracks bridge risk surfaces and finalizes reward epochs.

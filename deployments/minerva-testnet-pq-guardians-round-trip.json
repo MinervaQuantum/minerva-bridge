@@ -1,0 +1,35 @@
+{
+  "ranAt": "2026-12-03T22:49:17.117Z",
+  "relayerUrl": "https://testnet.minervachain.org/bridge/relayer",
+  "fastLane": {
+    "enabled": true,
+    "maxAmountWei": "1000000000000000000000",
+    "maxExposureWei": "5000000000000000000000",
+    "minervaConfirmations": 1,
+    "remoteConfirmations": 1,
+    "rule": "releases up to 1000000000000000000000 wei go out after 1 Minerva block(s) or 1 remote block(s) (sequencer confirmation); larger releases wait for full finality",
+    "exposureWei": "0"
+  },
+  "amountWei": "2000000000000000000",
+  "remoteToMinerva": {
+    "sourceTxHash": "0x8713a2a13a5b78c4d29466940932bfd12d5017bbced6d62fa0bc8087116afe4b",
+    "sourceBlock": "160746864",
+    "messageHash": "0x1d672ca470c680993e466c34adfabbfbdf0c38bf02395d6c9c0c94a78f7e7ee9",
+    "lane": "fast",
+    "destinationTxHash": "0xc12c8d6f3a5c9b3de0b5071a0179ded24a781bc4b3515edfd26bee54434c9772",
+    "destinationBlock": "289672",
+    "secondsUntilExecuted": 10.7,
+    "chainSecondsSourceToDestinationBlock": -9
+  },
+  "minervaToRemote": {
+    "sourceTxHash": "0x311c8e0ca275e1922d6c95843f517a779e96352ba2fcf9d6c90f907a15e8d4e7",
+    "sourceBlock": "289673",
+    "messageHash": "0x8da9adb3a1aca18aeb09147ebc24445e27ced019cc593be1d59683911c5dae5a",
+    "lane": "fast",
+    "destinationTxHash": "0x8f0420990a0ed4947ca32e3d8cbe79e7e823940f7c828dc688a3a6208160a739",
+    "destinationBlock": "160746940",
+    "secondsFromSendToSourceBlock": 9.4,
+    "secondsUntilExecuted": 3.1,
+    "chainSecondsSourceToDestinationBlock": 13
+  }
+}

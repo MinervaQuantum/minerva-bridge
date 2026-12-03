@@ -44,7 +44,8 @@
     "epoch-finalizer:dev": "pnpm --filter @minerva-bridge/epoch-finalizer dev",
     "deploy:minerva-bridge": "node scripts/minerva/deploy-native-bridge.mjs",
     "guardians:robinhood-testnet": "BRIDGE_REMOTE_CHAIN=robinhood-testnet bash scripts/ethereum/set-remote-guardians.sh",
-    "guardians:remote": "bash scripts/ethereum/set-remote-guardians.sh"
+    "guardians:remote": "bash scripts/ethereum/set-remote-guardians.sh",
+    "guardians:pq-keygen": "node scripts/minerva/new-pq-guardian-keys.mjs"
   },
   "devDependencies": {
     "@safe-global/safe-deployments": "^1.37.56",

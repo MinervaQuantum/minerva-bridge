@@ -1,4 +1,4 @@
-import { encodeAbiParameters, getAddress, keccak256, type Hex } from "viem";
+import { decodeAbiParameters, encodeAbiParameters, getAddress, keccak256, type Hex } from "viem";
 
 export type HexAddress = `0x${string}`;
 
@@ -166,8 +166,17 @@ export interface BridgeConfig {
   relayerPollIntervalMs: number;
   relayerMaxRetries: number;
   guardianMode: "devnet_single" | "threshold";
+  /** Signature scheme of the Minerva-side guardian verifier: secp256k1 recovery or ML-DSA-65 via the node precompile. */
+  minervaGuardianScheme: MinervaGuardianScheme;
   fastLane: FastLaneConfig;
 }
+
+export type MinervaGuardianScheme = "ecdsa" | "mldsa65";
+
+/** ML-DSA context string of Minerva guardian attestations (MinervaPQGuardianVerifier.ATTESTATION_CONTEXT). */
+export const MINERVA_GUARDIAN_PQ_CONTEXT = "MINERVA_BRIDGE_GUARDIAN_V1";
+export const ML_DSA_65_GUARDIAN_PUBLIC_KEY_BYTES = 1952;
+export const ML_DSA_65_GUARDIAN_SIGNATURE_BYTES = 3309;
 
 export interface FeeTier {
   minUtilizationBps: number;
@@ -442,6 +451,7 @@ export const defaultBridgeConfig: BridgeConfig = {
   relayerPollIntervalMs: 5000,
   relayerMaxRetries: 10,
   guardianMode: "devnet_single",
+  minervaGuardianScheme: "ecdsa",
   // Off unless an operator sets BRIDGE_FAST_LANE_MAX_MRV_WEI.
   fastLane: { maxAmountWei: "0", maxExposureWei: "0", minervaConfirmations: 1, remoteConfirmations: 1 },
 };
@@ -630,6 +640,7 @@ export function getBridgeConfigFromEnv(): BridgeConfig {
     relayerPollIntervalMs: numberFromEnv("RELAYER_POLL_INTERVAL_MS", defaultBridgeConfig.relayerPollIntervalMs),
     relayerMaxRetries: numberFromEnv("RELAYER_MAX_RETRIES", defaultBridgeConfig.relayerMaxRetries),
     guardianMode: guardianModeFromEnv(),
+    minervaGuardianScheme: minervaGuardianSchemeFromEnv(),
     fastLane: {
       maxAmountWei: weiFromEnv("BRIDGE_FAST_LANE_MAX_MRV_WEI", defaultBridgeConfig.fastLane.maxAmountWei),
       maxExposureWei: weiFromEnv("BRIDGE_FAST_LANE_MAX_EXPOSURE_MRV_WEI", defaultBridgeConfig.fastLane.maxExposureWei),
@@ -641,6 +652,12 @@ export function getBridgeConfigFromEnv(): BridgeConfig {
 
 export function feeBpsForUtilization(utilizationBps: number, tiers: readonly FeeTier[] = defaultDynamicFeeTiers): number {
   return tiers.reduce((selected, tier) => (utilizationBps >= tier.minUtilizationBps ? tier.feeBps : selected), tiers[0]?.feeBps ?? 0);
+}
+
+function minervaGuardianSchemeFromEnv(): MinervaGuardianScheme {
+  const value = process.env.MINERVA_GUARDIAN_SCHEME ?? defaultBridgeConfig.minervaGuardianScheme;
+  if (value === "ecdsa" || value === "mldsa65") return value;
+  throw new Error("MINERVA_GUARDIAN_SCHEME must be ecdsa or mldsa65");
 }
 
 function guardianModeFromEnv(): BridgeConfig["guardianMode"] {
@@ -712,6 +729,27 @@ export function executedAttestationHash(messageHash: Hex, destinationChainId: nu
       [BRIDGE_EXECUTED_DOMAIN, messageHash, bigintFromNumberish(destinationChainId), BigInt(lpPortion)],
     ),
   );
+}
+
+/** Guardian identity in MinervaPQGuardianVerifier: keccak256 of the 1952-byte ML-DSA-65 public key. */
+export function pqGuardianKeyHash(publicKey: Hex): Hex {
+  if (!/^0x[0-9a-fA-F]+$/.test(publicKey) || (publicKey.length - 2) / 2 !== ML_DSA_65_GUARDIAN_PUBLIC_KEY_BYTES) {
+    throw new Error(`ML-DSA-65 guardian public key must be ${ML_DSA_65_GUARDIAN_PUBLIC_KEY_BYTES} bytes`);
+  }
+  return keccak256(publicKey);
+}
+
+/** One MinervaPQGuardianVerifier attestation: abi.encode(bytes32 keyHash, bytes signature). */
+export function encodePQGuardianAttestation(keyHash: Hex, signature: Hex): Hex {
+  if ((signature.length - 2) / 2 !== ML_DSA_65_GUARDIAN_SIGNATURE_BYTES) {
+    throw new Error(`ML-DSA-65 guardian signature must be ${ML_DSA_65_GUARDIAN_SIGNATURE_BYTES} bytes`);
+  }
+  return encodeAbiParameters([{ type: "bytes32" }, { type: "bytes" }], [keyHash, signature]);
+}
+
+export function decodePQGuardianAttestation(attestation: Hex): { keyHash: Hex; signature: Hex } {
+  const [keyHash, signature] = decodeAbiParameters([{ type: "bytes32" }, { type: "bytes" }], attestation);
+  return { keyHash, signature };
 }
 
 export function quoteBridgeTransfer(params: {

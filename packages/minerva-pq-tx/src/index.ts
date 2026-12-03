@@ -185,6 +185,22 @@ export function signMLDSA65(
   return bytesToHex(signature);
 }
 
+export function verifyMLDSA65(
+  message: Hex | Uint8Array,
+  publicKey: Hex | Uint8Array,
+  signature: Hex | Uint8Array,
+  options: { context?: string | Uint8Array } = {},
+): boolean {
+  const publicKeyBytes = typeof publicKey === "string" ? hexToBytes(publicKey, "publicKey") : publicKey;
+  const signatureBytes = typeof signature === "string" ? hexToBytes(signature, "signature") : signature;
+  if (publicKeyBytes.length !== ML_DSA_65_PUBLIC_KEY_BYTES || signatureBytes.length !== ML_DSA_65_SIGNATURE_BYTES) return false;
+  try {
+    return ml_dsa65.verify(signatureBytes, messageBytes(message), publicKeyBytes, { context: contextBytes(options.context) });
+  } catch {
+    return false;
+  }
+}
+
 function quantityToBigInt(value: MinervaPQNumberish | undefined, label: string): bigint {
   if (value === undefined) return 0n;
   if (typeof value === "bigint") {

@@ -34,10 +34,18 @@
 ## Guardians
 
 - Guardian threshold signatures are required for releases and cancellations on both chains.
-- Minerva-side guardian keys in threshold mode are ECDSA keys checked by `MinervaBridgeGuardianVerifier`;
-  in devnet single-guardian mode the executor must be the guardian's PQ account. Replacing ECDSA
-  guardian verification on Minerva with ML-DSA attestations is a planned upgrade; until then the
-  bridge's guardian set is a classical boundary on both chains.
+- Minerva-side guardians sign with ML-DSA-65 (`MinervaPQGuardianVerifier`): a guardian is the
+  keccak256 of its 1952-byte public key, an attestation is `abi.encode(keyHash, signature)` with the
+  signature over the 32-byte attested hash under the ML-DSA context `MINERVA_BRIDGE_GUARDIAN_V1`,
+  and the node's `MRV_ML_DSA_65_VERIFY` precompile checks each one. Together with the MinervaPQTxV1
+  relayer envelope, no secp256k1 signature is involved in a release, settlement or cancellation on
+  Minerva. The secp256k1 `MinervaBridgeGuardianVerifier` remains for devnets (single-guardian mode)
+  and for chains that have not switched; the vault owner moves between them with
+  `setGuardianVerifier`.
+- Remote chains have no ML-DSA precompile, so their guardian managers still verify secp256k1
+  signatures: a remote-side release is a classical boundary until those chains offer post-quantum
+  verification. A break of secp256k1 could forge releases *out of* the remote vault, never out of
+  the Minerva vault.
 - Ethereum-side admin controls use a multisig before production. A PQ-controlled Minerva account
   does not make an Ethereum contract post-quantum.
 

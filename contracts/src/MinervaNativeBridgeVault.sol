@@ -4,7 +4,7 @@ pragma solidity ^0.8.24;
 import "./BridgeAccessControl.sol";
 import "./BridgeAttestations.sol";
 import "./BridgeMessageCodec.sol";
-import "./MinervaBridgeGuardianVerifier.sol";
+import "./IMinervaBridgeGuardianVerifier.sol";
 import "./MinervaBridgeMessageRegistry.sol";
 
 /// @title MinervaNativeBridgeVault
@@ -28,7 +28,7 @@ contract MinervaNativeBridgeVault is BridgeAccessControl {
     uint256 public immutable minervaChainId;
 
     MinervaBridgeMessageRegistry public registry; // slot 2
-    MinervaBridgeGuardianVerifier public guardianVerifier; // slot 3
+    IMinervaBridgeGuardianVerifier public guardianVerifier; // slot 3
 
     uint256 public minBridgeAmount; // slot 4
     uint256 public maxSingleTransfer; // slot 5
@@ -124,6 +124,7 @@ contract MinervaNativeBridgeVault is BridgeAccessControl {
     event ExpiryMarginUpdated(uint256 expiryMargin);
     event RemoteChainUpdated(uint256 indexed chainId, address asset);
     event DefaultRemoteChainUpdated(uint256 indexed chainId);
+    event GuardianVerifierUpdated(address indexed verifier);
 
     error BridgePaused();
     error LocksPaused();
@@ -161,7 +162,7 @@ contract MinervaNativeBridgeVault is BridgeAccessControl {
     constructor(
         address initialOwner,
         MinervaBridgeMessageRegistry initialRegistry,
-        MinervaBridgeGuardianVerifier initialGuardianVerifier,
+        IMinervaBridgeGuardianVerifier initialGuardianVerifier,
         uint256 initialMinervaChainId,
         uint256[] memory initialRemoteChainIds,
         address[] memory initialRemoteAssets,
@@ -480,6 +481,14 @@ contract MinervaNativeBridgeVault is BridgeAccessControl {
             return;
         }
         _setRemoteChain(chainId, asset);
+    }
+
+    /// @notice Points the vault at a new guardian set, e.g. to move from secp256k1 to ML-DSA-65
+    /// attestations. Pending locks are settled or cancelled against the new set from then on.
+    function setGuardianVerifier(IMinervaBridgeGuardianVerifier newVerifier) external onlyOwner {
+        if (address(newVerifier) == address(0)) revert ZeroAddress();
+        guardianVerifier = newVerifier;
+        emit GuardianVerifierUpdated(address(newVerifier));
     }
 
     function setDefaultRemoteChain(uint256 chainId) external onlyOwner {
