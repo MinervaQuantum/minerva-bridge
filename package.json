@@ -24,6 +24,7 @@
     "admin:sepolia-adapter:transfer": "bash scripts/ethereum/transfer-sepolia-adapter-admin.sh",
     "admin:sepolia:verify": "node scripts/ethereum/verify-sepolia-bridge-admin.mjs",
     "bridge:e2e:testnet": "BRIDGE_RELAYER_DISABLE_SERVER=1 tsx scripts/testnet/bridge-e2e-testnet.ts",
+    "bridge:timing:testnet": "BRIDGE_RELAYER_DISABLE_SERVER=1 tsx scripts/testnet/bridge-fast-lane-check.ts",
     "relayer:scan:testnet": "pnpm --filter @minerva-bridge/bridge-relayer scan:testnet",
     "relayer:testnet:deploy": "bash scripts/testnet/relayer-server.sh deploy",
     "relayer:testnet:status": "bash scripts/testnet/relayer-server.sh status",
@@ -40,7 +41,10 @@
     "relayer:dev": "pnpm --filter @minerva-bridge/bridge-relayer dev",
     "indexer:dev": "pnpm --filter @minerva-bridge/bridge-indexer dev",
     "monitor:dev": "pnpm --filter @minerva-bridge/bridge-monitor dev",
-    "epoch-finalizer:dev": "pnpm --filter @minerva-bridge/epoch-finalizer dev"
+    "epoch-finalizer:dev": "pnpm --filter @minerva-bridge/epoch-finalizer dev",
+    "deploy:minerva-bridge": "node scripts/minerva/deploy-native-bridge.mjs",
+    "guardians:robinhood-testnet": "BRIDGE_REMOTE_CHAIN=robinhood-testnet bash scripts/ethereum/set-remote-guardians.sh",
+    "guardians:remote": "bash scripts/ethereum/set-remote-guardians.sh"
   },
   "devDependencies": {
     "@safe-global/safe-deployments": "^1.37.56",

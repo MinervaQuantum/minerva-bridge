@@ -281,4 +281,76 @@ assert.equal(hydrated.chainHeads.get(77138)?.latestBlock, 200);
   assert.equal(relayerStatus().cancellation.includes("guardian-attested"), true);
 }
 
+// Fast lane: a bounded deposit on a finalized-tag chain releases on block inclusion, a larger
+// one still waits for the tag, the exposure budget gates admission, and the pre-release receipt
+// check drops or re-observes anything that is no longer where it was.
+{
+  const { applySourceReceipt, fastLaneExposureWei } = await import("./index.js");
+  const robinhood = { ...remoteChainProfiles["robinhood-testnet"], mrvToken: "0x00000000000000000000000000000000000000Ad" as const, depositAdapter: "0x00000000000000000000000000000000000000Ae" as const, liquidityVault: "0x00000000000000000000000000000000000000Af" as const, deployed: true };
+  const fastConfig: BridgeConfig = {
+    ...defaultBridgeConfig,
+    remoteChains: [robinhood],
+    defaultRemoteChainKey: "robinhood-testnet",
+    fastLane: { maxAmountWei: "1000000000000000000000", maxExposureWei: "1500000000000000000000", minervaConfirmations: 1, remoteConfirmations: 1 },
+  };
+  const fastStore = createRelayerStore();
+  const base = {
+    direction: "robinhood_testnet_to_minerva" as const,
+    sourceChainId: 46630,
+    destinationChainId: 77137,
+    encodedSourceTxHash: ZERO_BYTES32,
+    sourceBlockHash: "0x5555555555555555555555555555555555555555555555555555555555555555",
+    sourceBlockNumber: 158_000_000,
+    sender: "0x00000000000000000000000000000000000000a1",
+    recipient: "0x00000000000000000000000000000000000000b2",
+    fee: "300000000000000000",
+    deadline: 2_000_000_000,
+  };
+  const small = observeBridgeMessage(fastStore, { ...base, messageHash: "0xfast1", sourceTxHash: "0xf1", amount: "900000000000000000000", nonce: "1" });
+  const big = observeBridgeMessage(fastStore, { ...base, messageHash: "0xslow1", sourceTxHash: "0xf2", amount: "1000000000000000000001", nonce: "2" });
+  const second = observeBridgeMessage(fastStore, { ...base, messageHash: "0xfast2", sourceTxHash: "0xf3", amount: "900000000000000000000", nonce: "3" });
+
+  // Head one block past the deposits, no finalized tag anywhere near them.
+  assert.equal(refreshFinality(small, 158_000_001, fastConfig, 157_000_000).status, "Attested");
+  assert.equal(small.lane, "fast");
+  assert.equal(small.sourceFinalized, true);
+  assert.equal(small.sourceFullyFinal, false);
+  assert.equal(refreshFinality(big, 158_000_001, fastConfig, 157_000_000).status, "WaitingFinality");
+  assert.equal(big.lane, undefined);
+  assert.equal(fastLaneExposureWei(fastStore), 900_000_000_000_000_000_000n);
+  // Budget left after the first admission is 600 MRV: the second 900 MRV deposit must wait.
+  assert.equal(refreshFinality(second, 158_000_001, fastConfig, 157_000_000, 600_000_000_000_000_000_000n).status, "WaitingFinality");
+  assert.equal(refreshFinality(second, 158_000_001, fastConfig, 157_000_000, 900_000_000_000_000_000_000n).status, "Attested");
+  assert.equal(second.lane, "fast");
+  // Once the tag covers the block the release counts as final and leaves the exposure sum.
+  refreshFinality(small, 158_001_000, fastConfig, 158_000_500);
+  assert.equal(small.sourceFullyFinal, true);
+  assert.equal(small.lane, "fast");
+  assert.equal(fastLaneExposureWei(fastStore), 900_000_000_000_000_000_000n);
+  // The big one finalises the ordinary way.
+  assert.equal(refreshFinality(big, 158_001_000, fastConfig, 158_000_500).status, "Attested");
+  assert.equal(big.lane, "final");
+  // With the fast lane off nothing is admitted early.
+  const off = observeBridgeMessage(fastStore, { ...base, messageHash: "0xoff", sourceTxHash: "0xf4", amount: "1", nonce: "4" });
+  assert.equal(refreshFinality(off, 158_000_001, { ...fastConfig, fastLane: defaultBridgeConfig.fastLane }, 157_000_000).status, "WaitingFinality");
+
+  // Pre-release receipt check.
+  const canonical = { blockHash: base.sourceBlockHash, blockNumber: base.sourceBlockNumber, status: "success" as const };
+  assert.equal(applySourceReceipt(second, canonical), true);
+  assert.equal(second.status, "Attested");
+  assert.equal(applySourceReceipt(second, { ...canonical, blockHash: "0x6666666666666666666666666666666666666666666666666666666666666666", blockNumber: 158_000_002 }), false);
+  assert.equal(second.status, "Observed");
+  assert.equal(second.sourceFinalized, false);
+  assert.equal(second.sourceBlockNumber, 158_000_002);
+  assert.equal(second.lane, undefined);
+  assert.equal(applySourceReceipt(small, null), false);
+  assert.equal(small.status, "Reorged");
+  assert.equal(applySourceReceipt(big, { ...canonical, status: "reverted" }), false);
+  assert.equal(big.status, "Reorged");
+  assert.equal(big.error, "source transaction reverted");
+  // Reorged and re-observed records no longer count as exposure.
+  assert.equal(fastLaneExposureWei(fastStore), 0n);
+  assert.equal(typeof relayerStatus().fastLane.enabled, "boolean");
+}
+
 console.log("@minerva-bridge/bridge-relayer tests passed");

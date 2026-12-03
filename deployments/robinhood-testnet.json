@@ -1,0 +1,26 @@
+{
+  "network": "robinhood-testnet",
+  "chainName": "Robinhood Chain Testnet",
+  "chainId": 46630,
+  "minervaChainId": 77138,
+  "deployedAt": "2026-12-03T09:36:46Z",
+  "deployer": "0x7909fEC5807Df591E92C11A036E6D980fc0B5881",
+  "mrvToken": "0xCb5FBF52477dB34cF4744421717d7ea42B3f78eB",
+  "contracts": {
+    "rewardDistributor": "0xA69b9c5c46431C746a0761c8D1F48452c39D999a",
+    "vault": "0xd61cefD46eA650325Cf998387E8d7e9019d66106",
+    "messageRegistry": "0xC318F1C206985393B8C348A67669d5c31c105ea0",
+    "guardianManager": "0x17B1DE604709d4757fe4Bc66b01cC5293A6A731f",
+    "feeCollector": "0x8D9De3432171902884d398b3974324CC1ce8132A",
+    "depositAdapter": "0xA0062579a7Ad9029714821570b317399BcC4beC9"
+  },
+  "safety": {
+    "withdrawalCooldownSeconds": "604800",
+    "epochLengthSeconds": "604800",
+    "expiryMarginSeconds": "900",
+    "rewardModel": "time-weighted-share-seconds",
+    "maxSingleReleaseMrvWei": "100000000000000000000000",
+    "dailyReleaseCapMrvWei": "500000000000000000000000"
+  },
+  "depositEvent": "MRVBridgeDeposit"
+}

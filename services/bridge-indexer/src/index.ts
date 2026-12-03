@@ -2,6 +2,8 @@ import http from "node:http";
 import {
   NATIVE_MRV_ASSET_ID,
   confirmationsForQuote,
+  describeFastLane,
+  fastLaneEstimateSeconds,
   defaultRemoteChain,
   describeFinality,
   feeBpsForUtilization,
@@ -78,6 +80,11 @@ export function remoteChainSnapshot(remote: RemoteChainConfig) {
       description: describeFinality(remote.finality),
       confirmations: confirmationsForQuote(remote.finality),
       expectedSeconds: remote.expectedFinalitySeconds,
+      /** Fast-lane estimates per direction, for releases under `fastLane.maxAmountWei`. */
+      fastSeconds: {
+        inbound: fastLaneEstimateSeconds(config, inboundDirection(remote), remote),
+        outbound: fastLaneEstimateSeconds(config, outboundDirection(remote), remote),
+      },
     },
     blockTimeSeconds: remote.blockTimeSeconds,
     contracts: {
@@ -123,6 +130,7 @@ export function bridgeConfigSnapshot() {
     finality: {
       sepoliaConfirmations: confirmationsForQuote(primary.finality),
       minervaConfirmations: config.confirmationsMinerva,
+      fastLane: describeFastLane(config),
     },
     fees: {
       bridgeFeeBps: config.bridgeFeeBps,

@@ -2,7 +2,10 @@ import http from "node:http";
 import {
   confirmationsForQuote,
   defaultRemoteChain,
+  describeFastLane,
   describeFinality,
+  fastLaneConfirmations,
+  fastLaneEligible,
   getBridgeConfigFromEnv,
   inboundDirection,
   isMinervaOutbound,
@@ -30,7 +33,12 @@ export interface BridgeMessageRecord {
   sourceBlockHash?: string;
   sourceBlockNumber: number;
   sourceLogIndex?: number;
+  /** The source event may be acted on: fully final, or admitted to the fast lane. */
   sourceFinalized: boolean;
+  /** The source event satisfies the chain's full finality rule (never true before `sourceFinalized`). */
+  sourceFullyFinal?: boolean;
+  /** How the release was (or will be) authorised: `fast` under the fast-lane cap, `final` after full finality. */
+  lane?: "fast" | "final";
   sender: string;
   recipient: string;
   amount: string;
@@ -150,12 +158,30 @@ export function refreshFinality(
   latestBlock: number,
   bridgeConfig: BridgeConfig = config,
   finalizedBlock?: number,
+  /**
+   * Fast-lane budget still available this tick (wei). `undefined` means no exposure cap applies;
+   * a value smaller than the record's amount keeps it on the full-finality path for now.
+   */
+  fastLaneBudgetWei?: bigint,
 ): BridgeMessageRecord {
   const confirmations = confirmationCount(latestBlock, record.sourceBlockNumber);
   const enoughConfirmations = confirmations >= requiredConfirmations(record.direction, bridgeConfig);
   const tagRequired = usesFinalizedTag(record.direction, bridgeConfig);
   const tagSatisfied = finalizedBlock !== undefined && record.sourceBlockNumber <= finalizedBlock;
-  if (enoughConfirmations && (!tagRequired || tagSatisfied)) {
+  const fullyFinal = enoughConfirmations && (!tagRequired || tagSatisfied);
+  record.sourceFullyFinal = fullyFinal;
+
+  // The fast lane: a bounded release goes out on block inclusion (sequencer confirmation on a
+  // rollup) instead of waiting for the finalized tag or the PoW confirmation count. The amount
+  // cap and the exposure budget bound what a reorg below the source block could cost.
+  const fastAdmitted =
+    !fullyFinal &&
+    fastLaneEligible(bridgeConfig, record.amount) &&
+    confirmations >= fastLaneConfirmations(bridgeConfig, record.direction) &&
+    (fastLaneBudgetWei === undefined || BigInt(record.amount) <= fastLaneBudgetWei);
+
+  if (fullyFinal || fastAdmitted || record.sourceFinalized) {
+    if (!record.sourceFinalized) record.lane = fullyFinal ? "final" : "fast";
     record.sourceFinalized = true;
     if (record.status === "Observed" || record.status === "WaitingFinality") record.status = "Attested";
   } else if (record.status === "Observed") {
@@ -163,6 +189,63 @@ export function refreshFinality(
   }
   record.updatedAt = new Date().toISOString();
   return record;
+}
+
+/// Statuses in which a fast-lane release is committed or imminent and therefore counts as exposure.
+const FAST_EXPOSURE_STATUSES: ReadonlySet<BridgeMessageStatus> = new Set([
+  "Attested",
+  "PendingLiquidity",
+  "ReadyToSubmit",
+  "Submitted",
+  "Executed",
+]);
+
+/** Sum of fast-lane releases whose source block is not yet fully final. */
+export function fastLaneExposureWei(store: RelayerStore): bigint {
+  let total = 0n;
+  for (const record of store.messages.values()) {
+    if (record.lane !== "fast" || record.sourceFullyFinal) continue;
+    if (!FAST_EXPOSURE_STATUSES.has(record.status)) continue;
+    total += BigInt(record.amount);
+  }
+  return total;
+}
+
+/** What `eth_getTransactionReceipt` tells us about a source transaction right before a release. */
+export interface SourceReceiptView {
+  blockHash: string;
+  blockNumber: number;
+  status: "success" | "reverted";
+}
+
+/**
+ * Re-checks the source event against a fresh receipt before paying out. A missing or reverted
+ * transaction marks the record Reorged; one that moved to another block is re-observed at its
+ * new position and must satisfy finality again. Returns whether the release may proceed.
+ */
+export function applySourceReceipt(record: BridgeMessageRecord, receipt: SourceReceiptView | null): boolean {
+  if (!receipt) {
+    markReorged(record);
+    return false;
+  }
+  if (receipt.status !== "success") {
+    markReorged(record);
+    record.error = "source transaction reverted";
+    return false;
+  }
+  const sameBlock =
+    receipt.blockNumber === record.sourceBlockNumber &&
+    (!record.sourceBlockHash || receipt.blockHash.toLowerCase() === record.sourceBlockHash.toLowerCase());
+  if (sameBlock) return true;
+  record.sourceBlockHash = receipt.blockHash;
+  record.sourceBlockNumber = receipt.blockNumber;
+  record.sourceFinalized = false;
+  record.sourceFullyFinal = false;
+  delete record.lane;
+  record.status = "Observed";
+  record.error = "source block changed before release; waiting for finality again";
+  record.updatedAt = new Date().toISOString();
+  return false;
 }
 
 export function classifyLiquidity(
@@ -277,9 +360,10 @@ export function relayerStatus() {
       minervaConfirmations: config.confirmationsMinerva,
       remotes: Object.fromEntries(config.remoteChains.map((remote) => [remote.key, remote.finality])),
     },
+    fastLane: { ...describeFastLane(config), exposureWei: fastLaneExposureWei(relayerStore).toString() },
     guardianMode: config.guardianMode,
     idempotency: "message-hash keyed jobs",
-    reorgHandling: "observed events are rechecked after configured finality before execution",
+    reorgHandling: "the source receipt is re-read right before every release; a missing, reverted or moved transaction is never paid",
     cancellation: "guardian-attested after the destination records expiry; no timer-based refunds",
     expiryMarginSeconds: config.expiryMarginSeconds,
     pendingMessages: Array.from(relayerStore.messages.values()).filter((message) => !isTerminalStatus(message.status)).length,
@@ -290,7 +374,8 @@ export function relayerStatus() {
 }
 
 function respond(response: http.ServerResponse, contentType: string, body: string) {
-  response.writeHead(200, { "content-type": contentType });
+  // Read-only status endpoints; the bridge web app polls them from the browser.
+  response.writeHead(200, { "content-type": contentType, "access-control-allow-origin": "*" });
   response.end(body);
 }
 

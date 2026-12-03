@@ -1,16 +1,6 @@
 import React from "react";
-import {
-  Activity,
-  ArrowRightLeft,
-  Banknote,
-  Clock3,
-  Gauge,
-  History,
-  LockKeyhole,
-  PauseCircle,
-  ShieldCheck,
-  WalletCards,
-} from "lucide-react";
+import Link from "next/link";
+import { ArrowRightLeft, Banknote, Clock3, Gauge, PauseCircle, ShieldCheck, WalletCards } from "lucide-react";
 import {
   DEFAULT_EPOCH_LENGTH_SECONDS,
   DEFAULT_EXPIRY_MARGIN_SECONDS,
@@ -18,18 +8,21 @@ import {
   NATIVE_MRV_ASSET_ID,
   defaultBridgeConfig,
   feeBpsForUtilization,
-  sepoliaDeploymentAddresses,
 } from "@minerva-bridge/bridge-config";
 
 export type Section = "bridge" | "liquidity" | "rewards" | "history" | "status" | "admin";
 
-const navItems: Array<{ section: Section; href: string; label: string; icon: React.ReactNode }> = [
-  { section: "bridge", href: "/bridge", label: "Bridge", icon: <ArrowRightLeft size={18} /> },
-  { section: "liquidity", href: "/liquidity", label: "Liquidity", icon: <WalletCards size={18} /> },
-  { section: "rewards", href: "/rewards", label: "Rewards", icon: <Banknote size={18} /> },
-  { section: "history", href: "/history", label: "History", icon: <History size={18} /> },
-  { section: "status", href: "/status", label: "Status", icon: <Activity size={18} /> },
-  { section: "admin", href: "/admin", label: "Admin", icon: <ShieldCheck size={18} /> },
+const navItems: Array<{ section: Section | "transfers"; href: string; label: string }> = [
+  { section: "bridge", href: "/", label: "Bridge" },
+  { section: "transfers", href: "/transfers", label: "Transfers" },
+  { section: "liquidity", href: "/liquidity", label: "Liquidity" },
+  { section: "status", href: "/status", label: "Status" },
+];
+
+const secondaryItems: Array<{ section: Section; href: string; label: string }> = [
+  { section: "rewards", href: "/rewards", label: "Rewards" },
+  { section: "history", href: "/history", label: "How a transfer completes" },
+  { section: "admin", href: "/admin", label: "Admin" },
 ];
 
 const bars = [34, 44, 36, 58, 61, 48, 69, 72, 52, 47, 63, 81, 76, 66, 54, 49, 42, 38];
@@ -61,34 +54,33 @@ const bridgeFailureStates: Array<{ status: string; meaning: string }> = [
 
 const days = (seconds: number) => `${Math.round(seconds / 86400)} days`;
 
-function Sidebar({ active }: { active: Section }) {
+function Header({ active }: { active: Section }) {
   return (
-    <aside className="sidebar">
-      <div className="brand">
-        <div className="brand-mark">Q</div>
-        <div>
-          <strong>Minerva Bridge</strong>
-          <div className="muted">Remote-chain MRV / native MRV</div>
-        </div>
+    <header className="ws-nav">
+      <div className="br-wrap ws-nav-row">
+        <Link href="/" className="br-wordmark" aria-label="Minerva Bridge home">
+          <svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true">
+            <circle cx="11" cy="11" r="9.5" fill="none" stroke="var(--accent)" strokeWidth="1.5" />
+            <path d="M6 15 L11 6 L16 15" fill="none" stroke="var(--ink)" strokeWidth="1.5" />
+          </svg>
+          Minerva Bridge
+        </Link>
+        <nav className="br-navlinks" aria-label="Bridge sections">
+          {navItems.map((item) => (
+            <Link key={item.href} href={item.href} data-active={item.section === active || undefined}>
+              {item.label}
+            </Link>
+          ))}
+        </nav>
+        <nav className="br-navlinks" aria-label="More" style={{ marginLeft: "auto" }}>
+          {secondaryItems.map((item) => (
+            <Link key={item.href} href={item.href} data-active={item.section === active || undefined}>
+              {item.label}
+            </Link>
+          ))}
+        </nav>
       </div>
-      <nav className="nav">
-        {navItems.map((item) => (
-          <a key={item.section} href={item.href} data-active={item.section === active}>
-            {item.icon}
-            {item.label}
-          </a>
-        ))}
-      </nav>
-    </aside>
-  );
-}
-
-function Stat({ label, value, tone }: { label: string; value: string; tone?: "risk" | "danger" }) {
-  return (
-    <div className="card">
-      <p className="muted">{label}</p>
-      <div className={`stat-value ${tone ?? ""}`}>{value}</div>
-    </div>
+    </header>
   );
 }
 
@@ -132,9 +124,9 @@ function BridgeView() {
         <h2>Liquidity-Backed Route</h2>
         <p className="muted">Minerva uses real ERC-20 MRV liquidity supplied by MRV holders on each remote chain (Robinhood Chain, Sepolia); there is no wrapped MRV token.</p>
         <div className="timeline">
-          <div className="row"><span>Remote MRV available</span><strong>2,500,000 MRV</strong></div>
-          <div className="row"><span>Reserved for messages</span><strong>100,000 MRV</strong></div>
-          <div className="row"><span>Current utilization</span><strong>{utilizationBps / 100}%</strong></div>
+          <div className="row"><span>Remote MRV available</span><strong>read from the vault on the bridge page</strong></div>
+          <div className="row"><span>Reserved for in-flight messages</span><strong>read from the vault ledger</strong></div>
+          
           <div className="row"><span className="risk">Insufficient liquidity</span><strong>Release waits; after the deadline it expires and guardians attest a cancellation before any refund</strong></div>
           <div className="row"><span>Native asset ID</span><strong className="mono">{NATIVE_MRV_ASSET_ID.slice(0, 10)}...</strong></div>
         </div>
@@ -150,7 +142,7 @@ function LiquidityView() {
         <h2>Liquidity Vault</h2>
         <form className="form">
           <div className="field">
-            <label htmlFor="deposit">Deposit Ethereum MRV</label>
+            <label htmlFor="deposit">Deposit ERC-20 MRV</label>
             <input className="control" id="deposit" placeholder="25000 MRV" />
           </div>
           <div className="button-row">
@@ -172,7 +164,7 @@ function LiquidityView() {
           <div className="row"><span>Deposited MRV</span><strong>0</strong></div>
           <div className="row"><span>Active shares</span><strong>0</strong></div>
           <div className="row"><span>Pending withdrawal</span><strong>0</strong></div>
-          <div className="row"><span>Available withdrawal liquidity</span><strong>2,500,000 MRV</strong></div>
+          <div className="row"><span>Available withdrawal liquidity</span><strong>—</strong></div>
         </div>
         <h2>Vault Ledger</h2>
         <p className="muted">Vault balance always equals LP inventory + protocol inventory + queued withdrawals; releases draw protocol inventory first.</p>
@@ -247,9 +239,9 @@ function StatusView() {
       <section className="card">
         <h2>Bridge Status</h2>
         <div className="rows">
-          <div className="row"><span>Bridge</span><strong>Online</strong></div>
-          <div className="row"><span>Relayer</span><strong>Healthy</strong></div>
-          <div className="row"><span>Guardian mode</span><strong>Devnet single / threshold-ready</strong></div>
+          <div className="row"><span>Bridge</span><strong>Live on Minerva testnet 77138 and Robinhood Chain Testnet 46630, test tokens only</strong></div>
+          <div className="row"><span>Relayer</span><strong>Status read live on the bridge page</strong></div>
+          <div className="row"><span>Guardian mode</span><strong>Threshold, 2 of 3 on both chains</strong></div>
           <div className="row"><span>Paused states</span><strong>None</strong></div>
           <div className="row"><span>Reorg safety</span><strong>Finality wait required</strong></div>
           <div className="row"><span>Release deadline</span><strong>Refused once passed; Expired after +{DEFAULT_EXPIRY_MARGIN_SECONDS / 60} min</strong></div>
@@ -260,10 +252,10 @@ function StatusView() {
       <section className="card">
         <h2>Developer Diagnostics</h2>
         <div className="rows">
-          <div className="row"><span>Minerva vault</span><strong>Pending deploy</strong></div>
-          <div className="row"><span>Sepolia vault</span><strong className="mono">{sepoliaDeploymentAddresses.liquidityVault.slice(0, 10)}...</strong></div>
-          <div className="row"><span>Message hash</span><strong className="mono">0x...</strong></div>
-          <div className="row"><span>Guardian signatures</span><strong>0 / threshold</strong></div>
+          <div className="row"><span>Minerva vault</span><strong className="mono">0xda32fDd8f5C7B867f21FB5743EB06E779Afc4abF</strong></div>
+          <div className="row"><span>Robinhood Chain Testnet vault</span><strong className="mono">0xd61cefD46eA650325Cf998387E8d7e9019d66106</strong></div>
+          <div className="row"><span>Deposit adapter</span><strong className="mono">0xA0062579a7Ad9029714821570b317399BcC4beC9</strong></div>
+          <div className="row"><span>Deployment records</span><strong className="mono">bridge/deployments/</strong></div>
         </div>
       </section>
     </div>
@@ -303,25 +295,27 @@ function ActiveView({ active }: { active: Section }) {
 
 export function BridgeWorkspace({ active = "bridge" }: { active?: Section }) {
   return (
-    <div className="shell">
-      <Sidebar active={active} />
-      <main className="main">
-        <div className="topbar">
-          <div>
-            <p className="eyebrow">No wMRV / real liquidity</p>
-            <h1>Remote-chain MRV and native MRV bridge flow.</h1>
-            <p className="muted">Lock native MRV on Minerva or deposit real ERC-20 MRV on Robinhood Chain or Sepolia; relayers wait for finality (the finalized tag on Orbit chains) before executing the destination release.</p>
-          </div>
-          <a className="button" href="/status"><LockKeyhole size={18} />PQ admin roadmap</a>
-        </div>
-        <div className="grid">
-          <Stat label="Remote MRV available" value="2.5M" />
-          <Stat label="Reserved liquidity" value="100K" />
-          <Stat label="Current fee" value={`${feeBpsForUtilization(utilizationBps) / 100}%`} />
-          <Stat label="Minerva finality" value={`${defaultBridgeConfig.confirmationsMinerva} blocks`} tone="risk" />
+    <div className="br-page">
+      <Header active={active} />
+      <main className="br-wrap ws-main">
+        <div className="br-intro">
+          <p className="br-eyebrow">Liquidity-backed · no wrapped MRV</p>
+          <h1 className="br-h1">{TITLES[active]}</h1>
+          <p className="br-lede">
+            Lock native MRV on Minerva or deposit ERC-20 MRV on Robinhood Chain; the relayer waits for finality (the finalized tag on Orbit chains, {defaultBridgeConfig.confirmationsMinerva} blocks on the devnet profile, 6 on the testnet) and guardians attest every release and cancellation.
+          </p>
         </div>
         <ActiveView active={active} />
       </main>
     </div>
   );
 }
+
+const TITLES: Record<Section, string> = {
+  bridge: "Bridge MRV",
+  liquidity: "Liquidity vault",
+  rewards: "Epoch rewards",
+  history: "How a transfer completes, and how it fails safely",
+  status: "Bridge status",
+  admin: "Admin controls",
+};

@@ -6,6 +6,7 @@ import { WagmiProvider } from "wagmi";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RainbowKitProvider, darkTheme } from "@rainbow-me/rainbowkit";
 import { wagmiConfig } from "@/lib/wagmi";
+import { MinervaWalletProvider } from "@/lib/minerva-wallet";
 
 export function Providers({ children }: { children: React.ReactNode }) {
   const [queryClient] = useState(() => new QueryClient());
@@ -14,13 +15,13 @@ export function Providers({ children }: { children: React.ReactNode }) {
       <QueryClientProvider client={queryClient}>
         <RainbowKitProvider
           theme={darkTheme({
-            accentColor: "#ffffff",
+            accentColor: "#a49bff",
             accentColorForeground: "#06071a",
-            borderRadius: "large",
+            borderRadius: "small",
             overlayBlur: "small",
           })}
         >
-          {children}
+          <MinervaWalletProvider>{children}</MinervaWalletProvider>
         </RainbowKitProvider>
       </QueryClientProvider>
     </WagmiProvider>

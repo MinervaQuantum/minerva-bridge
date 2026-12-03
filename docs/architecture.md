@@ -48,7 +48,7 @@ The canonical native-MRV bridge asset identifier is `0xEeeeeEeeeEeEeeEeEeEeeEEEe
 
 ## Finality
 
-Minerva is treated as a sovereign PoW L1. Relayers must wait `MINERVA_CONFIRMATIONS` (default 50) before executing a remote release from a Minerva lock event, then re-check that the event still exists before submitting the destination transaction.
+Minerva is treated as a sovereign PoW L1. Relayers must wait `MINERVA_CONFIRMATIONS` (default 50) before executing a remote release from a Minerva lock event. Right before any release the relayer re-reads the source transaction's receipt and refuses to pay if the transaction is gone, reverted, or sits in a different block than the one it was observed in (the record is then re-observed at its new position and must satisfy finality again).
 
 Remote chains declare one of two rules:
 
@@ -56,3 +56,14 @@ Remote chains declare one of two rules:
 - `finalized-tag`: for Arbitrum Orbit chains such as Robinhood Chain. The event block must be at or below the block the node reports for `eth_getBlockByNumber("finalized")`, which Nitro advances only once the batch containing the block has been posted to the parent chain and that parent block is itself finalized. Sequencer (soft) confirmations are never trusted; `minConfirmations` is only a sanity floor. In practice this is about 20 minutes behind the head. A release is never attempted before the tag covers the deposit, whatever the block count.
 
 The relayer stores both the latest and the finalized block per chain and exposes them at `/bridge/status`; the `bridge-monitor` lists a `<chain>-finality-lag` surface for every finalized-tag chain so a stalled batch poster is visible.
+
+### Fast lane
+
+Waiting for the rollup's finalized tag makes a Robinhood -> Minerva transfer take about twenty minutes. The fast lane trades a bounded amount of reorg exposure for an instant release:
+
+- A release whose amount is at most `BRIDGE_FAST_LANE_MAX_MRV_WEI` (0 disables the lane) is authorised as soon as the source transaction sits in `BRIDGE_FAST_LANE_MINERVA_CONFIRMATIONS` Minerva blocks or `BRIDGE_FAST_LANE_REMOTE_CONFIRMATIONS` remote blocks (both default 1, the event's own block). On Arbitrum Orbit chains this trusts the sequencer's ordering; the finalized tag is not awaited.
+- `BRIDGE_FAST_LANE_MAX_EXPOSURE_MRV_WEI` caps the sum of fast releases whose source block is not yet fully final. Once it is spent, further transfers wait for full finality until earlier fast releases finalise. The open exposure is reported at `/bridge/status` (`fastLane.exposureWei`) and the monitor lists a `fast-lane-exposure` surface.
+- Larger transfers keep the chain's full rule above. The quote (`/bridge/quote`, field `lane`) and the web app tell the sender which lane applies before they send.
+- The pre-release receipt check applies to both lanes. What the fast lane cannot protect against is a source chain that drops an already-included block after the release was paid; the amount and exposure caps bound that loss, and the liquidity-pool model means it is the pool, never a user, that carries it.
+
+With the live testnet settings (cap 1,000 MRV, exposure 5,000 MRV, poll 2 s) a transfer under the cap arrives in about 15 seconds in either direction: the source block, one relayer poll, and the destination block.

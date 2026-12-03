@@ -1,0 +1,58 @@
+{
+  "pairing": "minerva-testnet (77138) <-> robinhood-testnet (46630)",
+  "ranOn": "2026-12-03",
+  "amount": "2 test MRV each way, fee 30 bps",
+  "legs": [
+    {
+      "direction": "Robinhood Chain Testnet -> Minerva",
+      "depositTx": "0x485fab91c291fdaaef3cd65f1de98599b720916f8993cf4ce90b8a0de76573b6",
+      "depositBlock": 160576945,
+      "finality": "node finalized tag, at least 64 blocks; about 20 minutes",
+      "releaseTx": "0xb31ae79c75274a6c79e04ce344620b8c80c0966ed3be3417710cf3c4cc4e100c",
+      "releaseBlock": 285953,
+      "released": "1.994 MRV native",
+      "settleTx": "0x93c2979cae32900ff5b8178357370a862d70c31e796172182257e0bba2973adb",
+      "settleChain": "Robinhood Chain Testnet (confirmDepositExecuted)",
+      "messageHash": "0x725c8014ec0594471661ef853e2a7cf6dc3c1b44055fee5c1bf906710a15e2ac"
+    },
+    {
+      "direction": "Minerva -> Robinhood Chain Testnet",
+      "lockTx": "0x23ab7339a99c0b892e4f909f5d514368221a6c5180f3d2c0ad5ace2e65f4e692",
+      "lockBlock": 285956,
+      "finality": "6 Minerva confirmations",
+      "releaseTx": "0x8452dca8f549a256b5f5fe8f3d0d27b05055956459efdaaf8fafddf759af10fe",
+      "releaseBlock": 160584770,
+      "released": "1.994 test MRV ERC-20",
+      "settleTx": "0xbae5d4bb206cf86c4d973c913a56a395c9aab296b9e3285d1c2f47ca2648e592",
+      "settleChain": "Minerva (confirmOutboundExecuted)",
+      "messageHash": "0xe68593bf4c67e88d3cba86f1bb3fbf735d81a7ed22604bdd63419639d7ff405d"
+    }
+  ],
+  "guardians": "threshold 2 of 3 on both chains",
+  "balancesAfter": {
+    "minervaVaultWei": "1000006000000000000000",
+    "minervaVaultLedger": {
+      "lpInventory": "0",
+      "protocolInventory": "998006000000000000000",
+      "escrow": "2000000000000000000"
+    },
+    "robinhoodVaultMrvWei": "996012000000000000000"
+  },
+  "note": "The first attempt at the return leg reverted because the relayer had no Robinhood-side guardian keys configured and signed with a single non-guardian key; after configuring BRIDGE_ROBINHOOD_TESTNET_GUARDIAN_PRIVATE_KEYS the same lock was executed. Both escrows were settled by the hosted relayer once it started in execute mode (settleTx per leg).",
+  "balancesAfterSettlement": {
+    "minervaVaultLedger": {
+      "lpInventory": "1994000000000000000",
+      "protocolInventory": "998012000000000000000",
+      "escrow": "0",
+      "balance": "1000006000000000000000"
+    },
+    "robinhoodVaultLedger": {
+      "lp": "996012000000000000000",
+      "protocol": "2000000000000000000",
+      "queuedWithdrawals": "0",
+      "reserved": "0",
+      "balance": "998012000000000000000"
+    },
+    "settledBy": "the hosted relayer on the testnet server, 2026-12-03 10:38 UTC, within a minute of starting"
+  }
+}

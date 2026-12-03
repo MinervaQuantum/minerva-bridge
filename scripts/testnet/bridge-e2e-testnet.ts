@@ -62,7 +62,9 @@ function loadEnvFile(filePath: string): void {
 loadEnvFile(path.resolve(".env.testnet"));
 loadEnvFile(path.resolve(".env.testnet.local"));
 // Keys live outside the repo (scripts/lib/load-secrets.sh has the same rule for the shell scripts).
-loadEnvFile(process.env.MINERVA_BRIDGE_SECRETS_FILE ?? path.join(os.homedir(), ".minerva", "bridge-deployer.env"));
+for (const file of (process.env.MINERVA_BRIDGE_SECRETS_FILES ?? process.env.MINERVA_BRIDGE_SECRETS_FILE ?? [path.join(os.homedir(), ".minerva", "bridge-deployer.env"), path.join(os.homedir(), ".minerva", "bridge-testnet-keys.env")].join(":")).split(":")) {
+  if (file) loadEnvFile(file.replace(/^~(?=$|\/)/, os.homedir()));
+}
 
 const erc20Abi = parseAbi([
   "function balanceOf(address owner) view returns (uint256)",
@@ -291,7 +293,10 @@ async function runExecutableBridgeE2E(params: {
   const inboundWait = await waitUntilReady(depositObserved.messageHash, `${remote.name} -> Minerva`);
   const executedInbound = await executeReadyBridgeMessages(store, clients, config);
   const inboundRecord = executedInbound.find((record) => record.messageHash === depositObserved.messageHash);
-  if (!inboundRecord) throw new Error(`${remote.name} -> Minerva message did not execute`);
+  if (!inboundRecord) {
+    const failed = store.messages.get(depositObserved.messageHash);
+    throw new Error(`${remote.name} -> Minerva message did not execute: ${failed?.status ?? "untracked"}${failed?.error ? ` (${failed.error})` : ""}`);
+  }
   log(`released on Minerva in ${inboundRecord.destinationTxHash}`);
 
   // Minerva -> remote: native MRV lock on Minerva (PQ transaction), ERC-20 release on the remote chain.
@@ -348,7 +353,10 @@ async function runExecutableBridgeE2E(params: {
   const outboundWait = await waitUntilReady(lockObserved.messageHash, `Minerva -> ${remote.name}`);
   const executedOutbound = await executeReadyBridgeMessages(store, clients, config);
   const outboundRecord = executedOutbound.find((record) => record.messageHash === lockObserved.messageHash);
-  if (!outboundRecord) throw new Error(`Minerva -> ${remote.name} message did not execute`);
+  if (!outboundRecord) {
+    const failed = store.messages.get(lockObserved.messageHash);
+    throw new Error(`Minerva -> ${remote.name} message did not execute: ${failed?.status ?? "untracked"}${failed?.error ? ` (${failed.error})` : ""}`);
+  }
   log(`released on ${remote.name} in ${outboundRecord.destinationTxHash}`);
 
   return {

@@ -90,6 +90,9 @@ export const depositAdapterAbi = [
 ] as const;
 
 export const liquidityVaultAbi = [
+  { type: "function", name: "dailyReleased", stateMutability: "view", inputs: [], outputs: [{ type: "uint256" }] },
+  { type: "function", name: "dailyReleaseCap", stateMutability: "view", inputs: [], outputs: [{ type: "uint256" }] },
+  { type: "function", name: "maxSingleRelease", stateMutability: "view", inputs: [], outputs: [{ type: "uint256" }] },
   {
     type: "function",
     name: "availableLiquidity",
@@ -198,6 +201,26 @@ export const rewardDistributorAbi = [
 ] as const;
 
 export const nativeBridgeVaultAbi = [
+  { type: "function", name: "dailyReleased", stateMutability: "view", inputs: [], outputs: [{ type: "uint256" }] },
+  { type: "function", name: "dailyTransferCap", stateMutability: "view", inputs: [], outputs: [{ type: "uint256" }] },
+  { type: "function", name: "maxSingleTransfer", stateMutability: "view", inputs: [], outputs: [{ type: "uint256" }] },
+  { type: "function", name: "minBridgeAmount", stateMutability: "view", inputs: [], outputs: [{ type: "uint256" }] },
+  { type: "function", name: "bridgeFeeBps", stateMutability: "view", inputs: [], outputs: [{ type: "uint256" }] },
+  {
+    type: "event",
+    name: "NativeMRVLocked",
+    inputs: [
+      { name: "messageHash", type: "bytes32", indexed: true },
+      { name: "nonce", type: "uint256", indexed: true },
+      { name: "sender", type: "address", indexed: true },
+      { name: "remoteRecipient", type: "address", indexed: false },
+      { name: "amount", type: "uint256", indexed: false },
+      { name: "fee", type: "uint256", indexed: false },
+      { name: "sourceChainId", type: "uint256", indexed: false },
+      { name: "destinationChainId", type: "uint256", indexed: false },
+      { name: "deadline", type: "uint256", indexed: false },
+    ],
+  },
   {
     type: "function",
     name: "lockNativeMRV",
@@ -269,4 +292,10 @@ export const nativeBridgeVaultAbi = [
     inputs: [{ name: "messageHash", type: "bytes32" }],
     outputs: [],
   },
+] as const;
+
+/** Guardian set getters shared by BridgeGuardianManager (remote) and MinervaBridgeGuardianVerifier (Minerva). */
+export const guardianSetAbi = [
+  { type: "function", name: "threshold", stateMutability: "view", inputs: [], outputs: [{ type: "uint256" }] },
+  { type: "function", name: "guardianCount", stateMutability: "view", inputs: [], outputs: [{ type: "uint256" }] },
 ] as const;

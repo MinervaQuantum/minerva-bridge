@@ -4,7 +4,9 @@
 - The bridge never introduces wMRV.
 - The Ethereum vault must never release more MRV than it holds.
 - LP principal supplies bridge liquidity in V1 and can be constrained by utilization.
-- Relayers wait configurable Ethereum and Minerva finality confirmations.
+- Relayers wait configurable Ethereum and Minerva finality confirmations. The optional fast lane
+  (`BRIDGE_FAST_LANE_*`) releases amounts under a cap on block inclusion instead, with a cap on the
+  total awaiting full finality; the pool, not the recipient, carries a reorg below a paid fast release.
 - Message replay protection includes both chain IDs, both assets, sender, recipient, amount, fee, nonce, deadline, source transaction hash, and domain separator.
 
 ## Releases are verified on-chain on both sides
@@ -47,6 +49,8 @@
 ## Operations
 
 - Relayers must treat Minerva reorgs as first-class risk: unfinalized observations are not
-  executable, and reorged observations are invalidated instead of retried blindly.
+  executable, and reorged observations are invalidated instead of retried blindly. Every release,
+  fast lane or not, is preceded by a fresh read of the source receipt; a missing, reverted or moved
+  transaction is never paid.
 - The relayer is obliged to settle executed transfers on the source chain and to record
   expiries and cancellations; anyone can perform these steps if it does not.

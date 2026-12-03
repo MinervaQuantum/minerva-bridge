@@ -1,0 +1,35 @@
+{
+  "network": "minerva-testnet",
+  "chainId": 77138,
+  "deployedAt": "2026-12-03T09:36:09.708Z",
+  "deploymentMode": "runtime-pq-create",
+  "deployer": "0xeFb69f63b065c268e4784eEaAC274F11A9c4DeD9",
+  "bridgeAdmin": "0xeFb69f63b065c268e4784eEaAC274F11A9c4DeD9",
+  "bridgeRelayer": "0x7D299e92BBBB91391e76c0Be61C199BEf8099B05",
+  "guardianMode": "threshold",
+  "guardians": [
+    "0x77d38cBcf7C54D6ef23eBbAfe2cc69b0925D639E",
+    "0x038F201bE78686a01Aa8f54a013b6eC85ccbBE8a",
+    "0x9790e3B3abDff6EBb6A68B405d2205cefFCdBa0f"
+  ],
+  "threshold": 2,
+  "contracts": {
+    "messageRegistry": "0xB5dC041b085407a1c477a351cB6550FB7cA09946",
+    "guardianVerifier": "0xeF5a746d7C5b59Cf069d289c49Aeb47173Bb154c",
+    "nativeBridgeVault": "0xda32fDd8f5C7B867f21FB5743EB06E779Afc4abF"
+  },
+  "remoteChains": [
+    {
+      "chainId": 46630,
+      "mrvToken": "0xCb5FBF52477dB34cF4744421717d7ea42B3f78eB"
+    }
+  ],
+  "config": {
+    "minBridgeAmountWei": "1000000000000000000",
+    "maxSingleTransferWei": "100000000000000000000000",
+    "dailyTransferCapWei": "500000000000000000000000",
+    "bridgeFeeBps": 30,
+    "expiryMarginSeconds": 900,
+    "nativeLiquidityWei": "1000000000000000000000"
+  }
+}

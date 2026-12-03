@@ -40,6 +40,7 @@ import {
   markExecuted,
   markExpired,
   markFailed,
+  applySourceReceipt,
   markSourceConfirmed,
   type BridgeMessageRecord,
   type RelayerStore,
@@ -573,6 +574,10 @@ export async function executeReadyBridgeMessages(
         executed.push(record);
         continue;
       }
+      // Last look at the source chain: the lock/deposit must still sit, successful, in the block
+      // we observed it in. This is what makes a fast-lane release safe against a reorg, and it
+      // costs one RPC call for the full-finality path too.
+      if (!(await sourceEventStillCanonical(record, clients, config))) continue;
       let txHash: Hex;
       if (isMinervaOutbound(record.direction)) {
         const remote = remoteForRecord(record, config);
@@ -588,6 +593,24 @@ export async function executeReadyBridgeMessages(
     }
   }
   return executed;
+}
+
+/// Re-reads the source receipt and applies it to the record (see `applySourceReceipt`).
+/// A transport failure keeps the record ReadyToSubmit for the next tick rather than paying blind.
+async function sourceEventStillCanonical(record: BridgeMessageRecord, clients: BridgeClients, config: BridgeConfig): Promise<boolean> {
+  const client = isMinervaOutbound(record.direction) ? clients.minerva : remoteClient(clients, record.sourceChainId);
+  let receipt: Awaited<ReturnType<PublicClient["getTransactionReceipt"]>> | null;
+  try {
+    receipt = await client.getTransactionReceipt({ hash: record.sourceTxHash as Hex });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/not (be )?found|could not be found/i.test(message)) receipt = null;
+    else throw error;
+  }
+  return applySourceReceipt(
+    record,
+    receipt ? { blockHash: receipt.blockHash, blockNumber: Number(receipt.blockNumber), status: receipt.status } : null,
+  );
 }
 
 /// Settles executed transfers on their source chain so escrow becomes bridge

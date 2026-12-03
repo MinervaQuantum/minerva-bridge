@@ -43,7 +43,9 @@ export function saveRelayerStore(filePath: string, store: RelayerStore): void {
 }
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
-const migrationFile = resolve(repoRoot, "infra/postgres/001_bridge_relayer.sql");
+// Every file in infra/postgres, in name order. The files are idempotent (IF NOT EXISTS,
+// DROP ... IF EXISTS before ADD), so re-running them on each connection is safe.
+const migrationsDir = resolve(repoRoot, "infra/postgres");
 
 function stateBackend(): "json" | "postgres" {
   return process.env.RELAYER_STATE_BACKEND === "postgres" ? "postgres" : "json";
@@ -77,14 +79,22 @@ async function withPgClient<T>(callback: (client: pg.Client) => Promise<T>): Pro
 }
 
 async function runMigrations(client: pg.Client): Promise<void> {
-  if (!fs.existsSync(migrationFile)) return;
-  const statements = fs
-    .readFileSync(migrationFile, "utf8")
-    .split(";")
-    .map((statement) => statement.trim())
-    .filter(Boolean);
-  for (const statement of statements) {
-    await client.query(statement);
+  if (!fs.existsSync(migrationsDir)) return;
+  const files = fs
+    .readdirSync(migrationsDir)
+    .filter((name) => name.endsWith(".sql"))
+    .sort();
+  for (const file of files) {
+    // Comments go first: a `;` inside one must not split a statement.
+    const statements = fs
+      .readFileSync(resolve(migrationsDir, file), "utf8")
+      .replace(/^\s*--.*$/gm, "")
+      .split(";")
+      .map((statement) => statement.trim())
+      .filter(Boolean);
+    for (const statement of statements) {
+      await client.query(statement);
+    }
   }
 }
 
@@ -100,6 +110,8 @@ function rowToMessage(row: Record<string, unknown>): BridgeMessageRecord {
     sourceBlockNumber: Number(row.source_block_number),
     sourceLogIndex: row.source_log_index === null || row.source_log_index === undefined ? undefined : Number(row.source_log_index),
     sourceFinalized: Boolean(row.source_finalized),
+    sourceFullyFinal: row.source_fully_final === null || row.source_fully_final === undefined ? undefined : Boolean(row.source_fully_final),
+    lane: row.lane === "fast" || row.lane === "final" ? row.lane : undefined,
     sender: String(row.sender),
     recipient: String(row.recipient),
     amount: String(row.amount),
@@ -160,9 +172,9 @@ export async function saveRelayerStoreToPostgres(store: RelayerStore): Promise<v
             encoded_source_tx_hash, source_block_hash, source_block_number, source_log_index,
             source_finalized, sender, recipient, amount, fee, nonce, deadline, status, attempts,
             destination_tx_hash, error, first_observed_at, updated_at,
-            source_confirm_tx_hash, expiry_tx_hash, cancel_tx_hash
+            source_confirm_tx_hash, expiry_tx_hash, cancel_tx_hash, lane, source_fully_final
           ) VALUES (
-            $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25
+            $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27
           )
           ON CONFLICT (message_hash) DO UPDATE SET
             direction = EXCLUDED.direction,
@@ -187,7 +199,9 @@ export async function saveRelayerStoreToPostgres(store: RelayerStore): Promise<v
             updated_at = EXCLUDED.updated_at,
             source_confirm_tx_hash = EXCLUDED.source_confirm_tx_hash,
             expiry_tx_hash = EXCLUDED.expiry_tx_hash,
-            cancel_tx_hash = EXCLUDED.cancel_tx_hash`,
+            cancel_tx_hash = EXCLUDED.cancel_tx_hash,
+            lane = EXCLUDED.lane,
+            source_fully_final = EXCLUDED.source_fully_final`,
           [
             message.messageHash,
             message.direction,
@@ -214,6 +228,8 @@ export async function saveRelayerStoreToPostgres(store: RelayerStore): Promise<v
             message.sourceConfirmTxHash ?? null,
             message.expiryTxHash ?? null,
             message.cancelTxHash ?? null,
+            message.lane ?? null,
+            message.sourceFullyFinal ?? null,
           ],
         );
       }

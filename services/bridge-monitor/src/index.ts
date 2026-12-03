@@ -1,5 +1,5 @@
 import http from "node:http";
-import { describeFinality, getBridgeConfigFromEnv } from "@minerva-bridge/bridge-config";
+import { describeFastLane, describeFinality, fastLaneEnabled, getBridgeConfigFromEnv } from "@minerva-bridge/bridge-config";
 
 const config = getBridgeConfigFromEnv();
 const port = Number(process.env.BRIDGE_MONITOR_PORT ?? 18702);
@@ -18,6 +18,8 @@ export function monitorStatus() {
       "source-chain-reorgs",
       // Orbit rollups: the sequencer feed can run far ahead of the finalized tag; alert when the gap grows.
       ...config.remoteChains.filter((remote) => remote.finality.kind === "finalized-tag").map((remote) => `${remote.key}-finality-lag`),
+      // Fast-lane releases paid before full finality; the relayer reports the open exposure.
+      ...(fastLaneEnabled(config) ? ["fast-lane-exposure"] : []),
       "refund-queue",
       "epoch-finalization",
     ],
@@ -30,6 +32,7 @@ export function monitorStatus() {
       sepolia: config.confirmationsSepolia,
       minerva: config.confirmationsMinerva,
       remotes: Object.fromEntries(config.remoteChains.map((remote) => [remote.key, describeFinality(remote.finality)])),
+      fastLane: describeFastLane(config),
     },
   };
 }

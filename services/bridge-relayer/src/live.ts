@@ -11,6 +11,7 @@ import {
 import { createPublicClient, http, parseAbi, type PublicClient } from "viem";
 import {
   classifyLiquidity,
+  fastLaneExposureWei,
   observeBridgeEvent,
   refreshFinality,
   scannerCursorKey,
@@ -252,10 +253,20 @@ export async function refreshBridgeMessageReadiness(
     );
   }
 
+  // Fast-lane budget for this tick: the exposure cap minus fast releases still awaiting full
+  // finality. Each admission below spends from it; `undefined` means no cap is configured.
+  const exposureCap = BigInt(config.fastLane.maxExposureWei);
+  let fastBudget: bigint | undefined = exposureCap > 0n ? exposureCap - fastLaneExposureWei(store) : undefined;
+  if (fastBudget !== undefined && fastBudget < 0n) fastBudget = 0n;
+
   for (const record of store.messages.values()) {
     const sourceHead = store.chainHeads.get(record.sourceChainId);
     if (!sourceHead) continue;
-    refreshFinality(record, sourceHead.latestBlock, config, sourceHead.finalizedBlock);
+    const wasFinalized = record.sourceFinalized;
+    refreshFinality(record, sourceHead.latestBlock, config, sourceHead.finalizedBlock, fastBudget);
+    if (!wasFinalized && record.sourceFinalized && record.lane === "fast" && fastBudget !== undefined) {
+      fastBudget = fastBudget > BigInt(record.amount) ? fastBudget - BigInt(record.amount) : 0n;
+    }
     if (record.sourceFinalized && (record.status === "Attested" || record.status === "PendingLiquidity")) {
       const destinationLiquidity = isMinervaOutbound(record.direction)
         ? remoteLiquidity.get(record.destinationChainId)

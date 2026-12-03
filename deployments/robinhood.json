@@ -1,0 +1,17 @@
+{
+  "network": "robinhood",
+  "chainName": "Robinhood Chain",
+  "chainId": 4663,
+  "note": "The official MRV token. No bridge contract is deployed on Robinhood Chain mainnet yet; the mainnet bridge opens with the Minerva mainnet (chain 77139) and its genesis bridge reserve. See docs/05-supply-statement.md.",
+  "mrvToken": "0xBCc08d83dEFafd003ec20dBAB1De2bf9E9E5E880",
+  "token": {
+    "name": "Minerva",
+    "symbol": "MRV",
+    "decimals": 18,
+    "totalSupply": "994141665.187",
+    "readOn": "2026-12-03",
+    "explorer": "https://robinhoodchain.blockscout.com/token/0xBCc08d83dEFafd003ec20dBAB1De2bf9E9E5E880",
+    "market": "https://dexscreener.com/robinhood/0xf967a79f47a9a82d31f137d201319e997e8237ac39539d977b1657e8c1ce7b7c"
+  },
+  "contracts": {}
+}

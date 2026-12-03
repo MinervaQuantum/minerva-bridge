@@ -31,6 +31,31 @@ export type FinalityRule =
   | { kind: "confirmations"; confirmations: number }
   | { kind: "finalized-tag"; minConfirmations: number };
 
+/**
+ * The fast lane: releases bounded by an amount cap that go out as soon as the source transaction
+ * sits in a block, instead of waiting for full finality.
+ *
+ * - On Minerva the lock needs `minervaConfirmations` blocks including its own (1 = seen in a block).
+ * - On a remote chain the deposit needs `remoteConfirmations` blocks including its own. For
+ *   Arbitrum Orbit chains this trusts the sequencer's ordering (soft confirmation); the finalized
+ *   tag is NOT awaited. The sequencer can only drop such a block by misbehaving or by a parent-chain
+ *   reorg, and the cap bounds what that could cost.
+ * - `maxAmountWei` is the largest release that may take the fast lane (0 disables it). Larger
+ *   transfers keep the chain's full finality rule.
+ * - `maxExposureWei` caps the sum of fast releases whose source block is not yet fully final
+ *   (0 = no cap). Once the budget is spent, further transfers wait for full finality until
+ *   earlier fast releases finalise.
+ *
+ * Before any release, fast or not, the relayer re-reads the source receipt and refuses to pay if
+ * the transaction is gone, reverted, or moved to another block.
+ */
+export interface FastLaneConfig {
+  maxAmountWei: string;
+  maxExposureWei: string;
+  minervaConfirmations: number;
+  remoteConfirmations: number;
+}
+
 export interface RemoteChainRollup {
   stack: "arbitrum-orbit";
   parentChainId: number;
@@ -141,6 +166,7 @@ export interface BridgeConfig {
   relayerPollIntervalMs: number;
   relayerMaxRetries: number;
   guardianMode: "devnet_single" | "threshold";
+  fastLane: FastLaneConfig;
 }
 
 export interface FeeTier {
@@ -244,9 +270,12 @@ export const remoteChainProfiles: Record<RemoteChainKey, RemoteChainConfig> = {
     finality: { kind: "finalized-tag", minConfirmations: 64 },
     maxLogRangeBlocks: 50_000,
     ...undeployedContracts,
+    // The official MRV ERC-20 (name Minerva, symbol MRV, 18 decimals; docs/05-supply-statement.md).
+    // No bridge contract is deployed against it yet, so the profile stays undeployed.
+    mrvToken: "0xBCc08d83dEFafd003ec20dBAB1De2bf9E9E5E880",
     depositEvent: "MRVBridgeDeposit",
     deployed: false,
-    verifiedOn: "2026-11-26",
+    verifiedOn: "2026-12-03",
   },
   ethereum: {
     key: "ethereum",
@@ -413,7 +442,55 @@ export const defaultBridgeConfig: BridgeConfig = {
   relayerPollIntervalMs: 5000,
   relayerMaxRetries: 10,
   guardianMode: "devnet_single",
+  // Off unless an operator sets BRIDGE_FAST_LANE_MAX_MRV_WEI.
+  fastLane: { maxAmountWei: "0", maxExposureWei: "0", minervaConfirmations: 1, remoteConfirmations: 1 },
 };
+
+/** Whether any transfer may take the fast lane under `config`. */
+export function fastLaneEnabled(config: BridgeConfig): boolean {
+  return BigInt(config.fastLane.maxAmountWei) > 0n;
+}
+
+/** Whether a release of `amountWei` (the amount paid on the destination) fits under the fast-lane cap. */
+export function fastLaneEligible(config: BridgeConfig, amountWei: string | bigint): boolean {
+  const cap = BigInt(config.fastLane.maxAmountWei);
+  const amount = typeof amountWei === "bigint" ? amountWei : BigInt(amountWei);
+  return cap > 0n && amount > 0n && amount <= cap;
+}
+
+/** Source blocks (including the event's own) a fast-lane transfer in `direction` waits for. */
+export function fastLaneConfirmations(config: BridgeConfig, direction: BridgeDirection | string): number {
+  return Math.max(1, isMinervaOutbound(direction) ? config.fastLane.minervaConfirmations : config.fastLane.remoteConfirmations);
+}
+
+/** Minerva's observed block interval, used for time estimates only (live testnet ~11 s). */
+export const MINERVA_BLOCK_TIME_SECONDS = 11;
+
+/**
+ * Rough seconds from the source block to the destination release on the fast lane: the extra
+ * source blocks, one relayer poll, and the destination chain's block interval.
+ */
+export function fastLaneEstimateSeconds(config: BridgeConfig, direction: BridgeDirection | string, remote: Pick<RemoteChainConfig, "blockTimeSeconds">): number {
+  const confirmations = fastLaneConfirmations(config, direction);
+  const outbound = isMinervaOutbound(direction);
+  const sourceBlockTime = outbound ? MINERVA_BLOCK_TIME_SECONDS : remote.blockTimeSeconds;
+  const destinationBlockTime = outbound ? remote.blockTimeSeconds : MINERVA_BLOCK_TIME_SECONDS;
+  return Math.ceil((confirmations - 1) * sourceBlockTime + config.relayerPollIntervalMs / 1000 + destinationBlockTime + 2);
+}
+
+/** Public, non-secret description of the fast lane for status endpoints and the web app. */
+export function describeFastLane(config: BridgeConfig) {
+  return {
+    enabled: fastLaneEnabled(config),
+    maxAmountWei: config.fastLane.maxAmountWei,
+    maxExposureWei: config.fastLane.maxExposureWei,
+    minervaConfirmations: config.fastLane.minervaConfirmations,
+    remoteConfirmations: config.fastLane.remoteConfirmations,
+    rule: fastLaneEnabled(config)
+      ? `releases up to ${config.fastLane.maxAmountWei} wei go out after ${config.fastLane.minervaConfirmations} Minerva block(s) or ${config.fastLane.remoteConfirmations} remote block(s) (sequencer confirmation); larger releases wait for full finality`
+      : "disabled; every release waits for full finality",
+  };
+}
 
 function numberFromEnv(name: string, fallback: number): number {
   const value = process.env[name];
@@ -425,6 +502,13 @@ function numberFromEnv(name: string, fallback: number): number {
 
 function stringFromEnv(name: string, fallback: string): string {
   return process.env[name] || fallback;
+}
+
+function weiFromEnv(name: string, fallback: string): string {
+  const value = process.env[name];
+  if (!value) return fallback;
+  if (!/^\d+$/.test(value.trim())) throw new Error(`${name} must be a non-negative integer wei amount`);
+  return BigInt(value.trim()).toString();
 }
 
 function addressFromEnv(name: string, fallback: HexAddress): HexAddress {
@@ -546,6 +630,12 @@ export function getBridgeConfigFromEnv(): BridgeConfig {
     relayerPollIntervalMs: numberFromEnv("RELAYER_POLL_INTERVAL_MS", defaultBridgeConfig.relayerPollIntervalMs),
     relayerMaxRetries: numberFromEnv("RELAYER_MAX_RETRIES", defaultBridgeConfig.relayerMaxRetries),
     guardianMode: guardianModeFromEnv(),
+    fastLane: {
+      maxAmountWei: weiFromEnv("BRIDGE_FAST_LANE_MAX_MRV_WEI", defaultBridgeConfig.fastLane.maxAmountWei),
+      maxExposureWei: weiFromEnv("BRIDGE_FAST_LANE_MAX_EXPOSURE_MRV_WEI", defaultBridgeConfig.fastLane.maxExposureWei),
+      minervaConfirmations: numberFromEnv("BRIDGE_FAST_LANE_MINERVA_CONFIRMATIONS", defaultBridgeConfig.fastLane.minervaConfirmations),
+      remoteConfirmations: numberFromEnv("BRIDGE_FAST_LANE_REMOTE_CONFIRMATIONS", defaultBridgeConfig.fastLane.remoteConfirmations),
+    },
   };
 }
 
@@ -639,6 +729,7 @@ export function quoteBridgeTransfer(params: {
   const liquidityBound = amountOut <= availableLiquidity;
   const capBound = BigInt(config.maxSingleReleaseMrvWei) === 0n || amountOut <= BigInt(config.maxSingleReleaseMrvWei);
   const outbound = isMinervaOutbound(params.direction);
+  const fast = fastLaneEligible(config, amountOut);
 
   return {
     direction: params.direction,
@@ -649,7 +740,18 @@ export function quoteBridgeTransfer(params: {
     amountOut: amountOut.toString(),
     availableLiquidity: availableLiquidity.toString(),
     canBridge: amountOut >= BigInt(config.minBridgeAmountWei) && liquidityBound && capBound,
-    estimatedSourceConfirmations: outbound ? config.confirmationsMinerva : confirmationsForQuote(remote.finality),
-    estimatedTimeSeconds: outbound ? config.confirmationsMinerva * 12 : remote.expectedFinalitySeconds,
+    /** `fast`: released on sequencer/one-block confirmation under the fast-lane cap; `final`: waits for full finality. */
+    lane: fast ? ("fast" as const) : ("final" as const),
+    fastLaneMaxAmountWei: config.fastLane.maxAmountWei,
+    estimatedSourceConfirmations: fast
+      ? fastLaneConfirmations(config, params.direction)
+      : outbound
+        ? config.confirmationsMinerva
+        : confirmationsForQuote(remote.finality),
+    estimatedTimeSeconds: fast
+      ? fastLaneEstimateSeconds(config, params.direction, remote)
+      : outbound
+        ? config.confirmationsMinerva * MINERVA_BLOCK_TIME_SECONDS
+        : remote.expectedFinalitySeconds,
   };
 }

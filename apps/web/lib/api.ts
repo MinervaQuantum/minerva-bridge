@@ -34,8 +34,21 @@ export type Quote = {
   amountOut: string;
   availableLiquidity: string;
   canBridge: boolean;
+  /** `fast` under the fast-lane cap (released on block inclusion), `final` after full finality. */
+  lane?: "fast" | "final";
+  fastLaneMaxAmountWei?: string;
   estimatedSourceConfirmations: number;
   estimatedTimeSeconds: number;
+};
+
+/** The relayer's fast lane as the indexer and relayer publish it. */
+export type PublicFastLane = {
+  enabled: boolean;
+  maxAmountWei: string;
+  maxExposureWei: string;
+  minervaConfirmations: number;
+  remoteConfirmations: number;
+  rule: string;
 };
 
 /** A remote chain as the indexer publishes it (`/bridge/config` and `/bridge/chains`). */
@@ -47,7 +60,14 @@ export type PublicRemoteChain = {
   rollup: { stack: "arbitrum-orbit"; parentChainId: number; parentName: string } | null;
   explorerUrl: string;
   directions: { outbound: BridgeDirection; inbound: BridgeDirection };
-  finality: { rule: FinalityRule; description: string; confirmations: number; expectedSeconds: number };
+  finality: {
+    rule: FinalityRule;
+    description: string;
+    confirmations: number;
+    expectedSeconds: number;
+    /** Fast-lane estimates per direction (indexer >= fast-lane support). */
+    fastSeconds?: { inbound: number; outbound: number };
+  };
   blockTimeSeconds: number;
   contracts: {
     mrvToken: `0x${string}`;
@@ -90,6 +110,7 @@ export type PublicBridgeConfig = {
   finality: {
     sepoliaConfirmations: number;
     minervaConfirmations: number;
+    fastLane?: PublicFastLane;
   };
   fees: {
     bridgeFeeBps: number;
@@ -101,23 +122,46 @@ export type PublicBridgeConfig = {
 const RELAYER_BASE =
   process.env.NEXT_PUBLIC_BRIDGE_RELAYER_URL?.trim() || "http://127.0.0.1:18700";
 
-/** A message as the relayer tracks it; statuses include Expired, Cancelled, Refundable and Refunded. */
+/** A message as the relayer tracks it (`BridgeMessageRecord`); `Unknown` means the relayer has not observed it. */
 export type RelayerMessage = {
   messageHash: `0x${string}`;
   status: BridgeMessageStatus | "Unknown";
   direction?: BridgeDirection;
+  sourceChainId?: number;
+  destinationChainId?: number;
   sourceTxHash?: `0x${string}`;
-  destinationTxHash?: `0x${string}`;
+  sourceBlockNumber?: number;
+  sourceFinalized?: boolean;
+  sender?: `0x${string}`;
+  recipient?: `0x${string}`;
+  amount?: string;
+  fee?: string;
+  nonce?: string;
   deadline?: number;
   attempts?: number;
+  destinationTxHash?: `0x${string}`;
+  sourceConfirmTxHash?: `0x${string}`;
+  expiryTxHash?: `0x${string}`;
+  cancelTxHash?: `0x${string}`;
   error?: string;
+  firstObservedAt?: string;
+  updatedAt?: string;
 };
 
+export type RelayerChainHead = { latestBlock: number; finalizedBlock?: number };
+
 export type RelayerStatus = {
-  online?: boolean;
+  ok?: boolean;
+  mode?: string;
+  guardianMode?: string;
   pendingMessages?: number;
+  storedMessages?: number;
+  remoteChains?: Array<{ key: RemoteChainKey; name: string; chainId: number; deployed: boolean; finality: string; head: RelayerChainHead | null }>;
   [key: string]: unknown;
 };
+
+/** Source-chain heads as the relayer last saw them; `finalizedBlock` is -1 until the finalized tag is known. */
+export type RelayerFinality = { chainId: number; txHash: string; latestBlock: number; finalizedBlock: number };
 
 async function getJson<T>(path: string, signal?: AbortSignal, base: string = API_BASE): Promise<T | null> {
   try {
@@ -135,6 +179,10 @@ export function fetchRelayerStatus(signal?: AbortSignal) {
 
 export function fetchRelayerMessage(messageHash: `0x${string}`, signal?: AbortSignal) {
   return getJson<RelayerMessage>(`/bridge/messages/${messageHash}`, signal, RELAYER_BASE);
+}
+
+export function fetchRelayerFinality(chainId: number, txHash: `0x${string}`, signal?: AbortSignal) {
+  return getJson<RelayerFinality>(`/bridge/finality/${chainId}/${txHash}`, signal, RELAYER_BASE);
 }
 
 export function fetchBridgeConfig(signal?: AbortSignal) {
