@@ -19,6 +19,8 @@ const mono = JetBrains_Mono({
   variable: "--font-mono",
 });
 
+import { IS_MAINNET } from "@/lib/network";
+
 const SITE_URL =
   process.env.NEXT_PUBLIC_SITE_URL?.trim() || "https://bridge.minervachain.org";
 
@@ -26,7 +28,7 @@ export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
   title: "Minerva Bridge",
   description:
-    "Move MRV between Robinhood Chain and the Minerva chain. Liquidity-backed, guardian-attested, nothing minted. Testnet with test tokens.",
+    `Move MRV between Robinhood Chain and the Minerva chain. Liquidity-backed, guardian-attested, nothing minted.${IS_MAINNET ? "" : " Testnet with test tokens."}`,
   applicationName: "Minerva Bridge",
   openGraph: {
     type: "website",

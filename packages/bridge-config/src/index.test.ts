@@ -115,9 +115,17 @@ assert.equal(finalizedBlockFor({ kind: "finalized-tag", minConfirmations: 64 }, 
   delete process.env.BRIDGE_REMOTE_CHAINS;
   delete process.env.BRIDGE_DEFAULT_REMOTE_CHAIN;
   delete process.env.SEPOLIA_RPC_URL;
+  // Robinhood Chain mainnet ships its deployed addresses but stays dormant until an operator opens it.
   assert.equal(remoteChainFromEnv("robinhood").deployed, false);
   assert.equal(remoteChainFromEnv("robinhood").mrvToken, "0xBCc08d83dEFafd003ec20dBAB1De2bf9E9E5E880");
-  assert.equal(remoteChainFromEnv("robinhood").depositAdapter, ZERO_ADDRESS);
+  assert.equal(remoteChainFromEnv("robinhood").depositAdapter, "0xB0E7dF10A93F4cbb49AF21CD433cFF661A19cD9e");
+  process.env.BRIDGE_ROBINHOOD_DEPLOYED = "1";
+  assert.equal(remoteChainFromEnv("robinhood").deployed, true);
+  process.env.BRIDGE_ROBINHOOD_DEPLOYED = "0";
+  assert.equal(remoteChainFromEnv("robinhood").deployed, false);
+  delete process.env.BRIDGE_ROBINHOOD_DEPLOYED;
+  assert.equal(remoteChainFromEnv("ethereum").deployed, false);
+  assert.equal(remoteChainFromEnv("ethereum").depositAdapter, ZERO_ADDRESS);
 }
 
 // Golden vector shared with contracts/test/MinervaNativeBridgeVault.t.sol (testGoldenBridgeMessageVectorMatchesTypescript).

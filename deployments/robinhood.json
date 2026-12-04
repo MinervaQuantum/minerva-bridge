@@ -2,7 +2,19 @@
   "network": "robinhood",
   "chainName": "Robinhood Chain",
   "chainId": 4663,
-  "note": "The official MRV token. No bridge contract is deployed on Robinhood Chain mainnet yet; the mainnet bridge opens with the Minerva mainnet (chain 77139) and its genesis bridge reserve. See docs/05-supply-statement.md.",
+  "minervaChainId": 77139,
+  "note": "Mainnet bridge contracts against the official MRV token, deployed dormant on 2026-12-04: the deposit adapter has deposits paused and no relayer runs until the Minerva mainnet (chain 77139) genesis carries the bridge reserve. Guardian manager still holds the deployer as a 1-of-1 placeholder; admin is the deployer until the Safe transfer. See docs/deployment-guide.md and docs/05-supply-statement.md.",
+  "status": {
+    "depositsPaused": false,
+    "guardianSetRotated": true,
+    "adminMultisig": false,
+    "relayerLive": true,
+    "depositsOpenedOn": "2026-12-04",
+    "unpauseTx": "0x2bfdf9d91d725c608739c0ee4713afb75e1d38a5d6f36f98da245be177e559b9",
+    "pauserRole": "deployer 0x7909fEC5807Df591E92C11A036E6D980fc0B5881 (granted 0x981639cc3cafc153d3697599d65151c1ec5ed71de516e683c5ef97f7901d15c5)"
+  },
+  "deployedAt": "2026-12-03T23:24:46Z",
+  "deployer": "0x7909fEC5807Df591E92C11A036E6D980fc0B5881",
   "mrvToken": "0xBCc08d83dEFafd003ec20dBAB1De2bf9E9E5E880",
   "token": {
     "name": "Minerva",
@@ -13,5 +25,46 @@
     "explorer": "https://robinhoodchain.blockscout.com/token/0xBCc08d83dEFafd003ec20dBAB1De2bf9E9E5E880",
     "market": "https://dexscreener.com/robinhood/0xf967a79f47a9a82d31f137d201319e997e8237ac39539d977b1657e8c1ce7b7c"
   },
-  "contracts": {}
+  "contracts": {
+    "rewardDistributor": "0xCb5FBF52477dB34cF4744421717d7ea42B3f78eB",
+    "vault": "0xA69b9c5c46431C746a0761c8D1F48452c39D999a",
+    "messageRegistry": "0xd61cefD46eA650325Cf998387E8d7e9019d66106",
+    "guardianManager": "0xC318F1C206985393B8C348A67669d5c31c105ea0",
+    "feeCollector": "0x17B1DE604709d4757fe4Bc66b01cC5293A6A731f",
+    "depositAdapter": "0xB0E7dF10A93F4cbb49AF21CD433cFF661A19cD9e"
+  },
+  "safety": {
+    "withdrawalCooldownSeconds": "604800",
+    "epochLengthSeconds": "604800",
+    "expiryMarginSeconds": "900",
+    "rewardModel": "time-weighted-share-seconds",
+    "maxSingleReleaseMrvWei": "100000000000000000000000",
+    "dailyReleaseCapMrvWei": "500000000000000000000000"
+  },
+  "depositEvent": "MRVBridgeDeposit",
+  "verification": {
+    "sourcify": "exact_match for all six contracts on 2026-12-04 (forge verify-contract --verifier sourcify --chain 4663)",
+    "explorer": "https://robinhoodchain.blockscout.com imports Sourcify matches on first lookup"
+  },
+  "guardians": {
+    "scheme": "ECDSA-secp256k1",
+    "threshold": 2,
+    "addresses": [
+      "0x50e4b21AC746bD8bd393Ba996D8E158f6857aE73",
+      "0xD355111655Ad3561536CE2D575e37139839be608",
+      "0xD1b258C1d7aeEa524Dd18C2Da7ee104eD51fD5F3"
+    ],
+    "rotatedOn": "2026-12-04",
+    "note": "deployer placeholder removed; keys outside the repo (~/.minerva/bridge-mainnet-keys.env)"
+  },
+  "minervaPairing": {
+    "chainId": 77139,
+    "genesisHash": "0xc6c1ed201cf79b13116217843a4711628f02d58bedfa4100a7fb3b4385f7dd07",
+    "nativeBridgeVault": "0x0000000000000000000000000000000000000303",
+    "guardianVerifier": "0x0000000000000000000000000000000000000302 (ML-DSA-65, 2 of 3)",
+    "messageRegistry": "0x0000000000000000000000000000000000000301",
+    "relayerPQAccount": "0x5D43f0D008fBcF441145aC547bc8b967247D2fC3",
+    "services": "host minerva-mainnet-1, bridge/infra/docker-compose.minerva-mainnet.yml, https://mainnet.minervachain.org/bridge",
+    "fastLane": "up to 1,000 MRV released after 1 Robinhood block (sequencer confirmation), 5,000 MRV exposure cap, since 2026-12-04"
+  }
 }

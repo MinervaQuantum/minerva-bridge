@@ -15,8 +15,8 @@
     "deploy:sepolia-adapter": "BRIDGE_REMOTE_CHAIN=sepolia bash scripts/ethereum/deploy-remote-adapter.sh",
     "deploy:robinhood-testnet": "BRIDGE_REMOTE_CHAIN=robinhood-testnet bash scripts/ethereum/deploy-remote-chain.sh",
     "deploy:robinhood-testnet-adapter": "BRIDGE_REMOTE_CHAIN=robinhood-testnet bash scripts/ethereum/deploy-remote-adapter.sh",
-    "deploy:robinhood": "BRIDGE_REMOTE_CHAIN=robinhood bash scripts/ethereum/deploy-remote-chain.sh",
-    "deploy:robinhood-adapter": "BRIDGE_REMOTE_CHAIN=robinhood bash scripts/ethereum/deploy-remote-adapter.sh",
+    "deploy:robinhood": "MINERVA_BRIDGE_ENV_FILE=.env.mainnet.local BRIDGE_REMOTE_CHAIN=robinhood bash scripts/ethereum/deploy-remote-chain.sh",
+    "deploy:robinhood-adapter": "MINERVA_BRIDGE_ENV_FILE=.env.mainnet.local BRIDGE_REMOTE_CHAIN=robinhood bash scripts/ethereum/deploy-remote-adapter.sh",
     "seed:remote-liquidity": "bash scripts/ethereum/seed-remote-liquidity.sh",
     "seed:robinhood-testnet-liquidity": "BRIDGE_REMOTE_CHAIN=robinhood-testnet bash scripts/ethereum/seed-remote-liquidity.sh",
     "seed:sepolia-liquidity": "bash scripts/ethereum/seed-sepolia-liquidity.sh",
@@ -45,7 +45,10 @@
     "deploy:minerva-bridge": "node scripts/minerva/deploy-native-bridge.mjs",
     "guardians:robinhood-testnet": "BRIDGE_REMOTE_CHAIN=robinhood-testnet bash scripts/ethereum/set-remote-guardians.sh",
     "guardians:remote": "bash scripts/ethereum/set-remote-guardians.sh",
-    "guardians:pq-keygen": "node scripts/minerva/new-pq-guardian-keys.mjs"
+    "guardians:pq-keygen": "node scripts/minerva/new-pq-guardian-keys.mjs",
+    "guardians:robinhood": "MINERVA_BRIDGE_ENV_FILE=.env.mainnet.local BRIDGE_REMOTE_CHAIN=robinhood bash scripts/ethereum/set-remote-guardians.sh",
+    "seed:robinhood-liquidity": "MINERVA_BRIDGE_ENV_FILE=.env.mainnet.local BRIDGE_REMOTE_CHAIN=robinhood bash scripts/ethereum/seed-remote-liquidity.sh",
+    "guardians:import-keys": "BRIDGE_REMOTE_CHAIN=robinhood bash scripts/ethereum/import-guardian-keys.sh"
   },
   "devDependencies": {
     "@safe-global/safe-deployments": "^1.37.56",

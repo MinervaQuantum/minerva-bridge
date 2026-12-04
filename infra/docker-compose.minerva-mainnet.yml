@@ -1,0 +1,120 @@
+# Bridge services for the mainnet pairing (Minerva mainnet 77139 <-> Robinhood Chain 4663), as they
+# run on the mainnet host 1 next to infra/docker-compose.minerva-mainnet.yml of the network repo. The
+# services join that stack's network (minerva-mainnet_default) and read the node at
+# http://minerva-node:8545, never through the public proxy.
+#
+#   cd ~/build/MErva/bridge && pnpm install --frozen-lockfile
+#   docker compose -f infra/docker-compose.minerva-mainnet.yml up -d
+#
+# Non-secret configuration comes from ../.env.mainnet.local (synced with the checkout). Keys come
+# from MINERVA_BRIDGE_SECRETS_FILE on the host (default /opt/minerva/secrets/bridge-mainnet.env,
+# mode 600, never in the repo). The relayer owns the Postgres state and applies its own schema.
+# The node:22 image has no pnpm binary; corepack installs the pinned one (package.json
+# "packageManager") into a shared cache volume on first start.
+#
+# Public routes (nginx on the host): /bridge/relayer/ -> 18700, /bridge/indexer/ -> 18701,
+# /bridge/ -> 18703 (the web app, built with NEXT_PUBLIC_BASE_PATH=/bridge).
+name: minerva-bridge-mainnet
+
+x-service: &service
+  image: node:22
+  restart: unless-stopped
+  working_dir: /repo
+  volumes:
+    - ..:/repo
+    - minerva-bridge-mainnet-corepack:/root/.cache/node/corepack
+  networks:
+    - default
+    - minerva-node
+  env_file:
+    - ../.env.mainnet.local
+    - ${MINERVA_BRIDGE_SECRETS_FILE:-/opt/minerva/secrets/bridge-mainnet.env}
+  environment: &service-env
+    NODE_ENV: production
+    CI: "true"
+    COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+    RELAYER_MODE: execute
+    RELAYER_WATCHERS_ENABLED: "1"
+    RELAYER_STATE_BACKEND: postgres
+    RELAYER_DB_URL: postgres://minerva:minerva@postgres:5432/minerva_bridge
+    RELAYER_STATE_FILE: /repo/data/mainnet/bridge-relayer/state.json
+
+services:
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: minerva
+      POSTGRES_PASSWORD: minerva
+      POSTGRES_DB: minerva_bridge
+    volumes:
+      - minerva-bridge-mainnet-postgres:/var/lib/postgresql/data
+      - ./postgres:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U minerva -d minerva_bridge"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  bridge-relayer:
+    <<: *service
+    command: ["sh", "-c", "corepack enable && exec pnpm --silent relayer:dev"]
+    environment:
+      <<: *service-env
+      BRIDGE_RELAYER_PORT: "18700"
+    ports:
+      - "127.0.0.1:18700:18700"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  bridge-indexer:
+    <<: *service
+    command: ["sh", "-c", "corepack enable && exec pnpm --silent indexer:dev"]
+    environment:
+      <<: *service-env
+      BRIDGE_INDEXER_PORT: "18701"
+    ports:
+      - "127.0.0.1:18701:18701"
+    depends_on:
+      - bridge-relayer
+
+  bridge-monitor:
+    <<: *service
+    command: ["sh", "-c", "corepack enable && exec pnpm --silent monitor:dev"]
+    environment:
+      <<: *service-env
+      BRIDGE_MONITOR_PORT: "18702"
+    ports:
+      - "127.0.0.1:18702:18702"
+    depends_on:
+      - bridge-relayer
+      - bridge-indexer
+
+  bridge-web:
+    <<: *service
+    command: ["sh", "-c", "corepack enable && pnpm --silent --filter @minerva-bridge/web build && exec pnpm --silent --filter @minerva-bridge/web start"]
+    environment:
+      <<: *service-env
+      NEXT_PUBLIC_BASE_PATH: /bridge
+      NEXT_PUBLIC_BRIDGE_NETWORK: mainnet
+      NEXT_PUBLIC_MINERVA_EXPLORER_URL: https://mainnet.minervachain.org/explorer
+      NEXT_PUBLIC_SITE_URL: https://mainnet.minervachain.org/bridge
+      NEXT_PUBLIC_BRIDGE_RELAYER_URL: https://mainnet.minervachain.org/bridge/relayer
+      NEXT_PUBLIC_BRIDGE_API_URL: https://mainnet.minervachain.org/bridge/indexer
+      NEXT_PUBLIC_MINERVA_RPC_URL: https://mainnet.minervachain.org/rpc
+      NEXT_TELEMETRY_DISABLED: "1"
+    ports:
+      - "127.0.0.1:18703:3040"
+    depends_on:
+      - bridge-relayer
+      - bridge-indexer
+
+volumes:
+  minerva-bridge-mainnet-postgres:
+  minerva-bridge-mainnet-corepack:
+
+networks:
+  minerva-node:
+    external: true
+    name: ${MINERVA_NODE_NETWORK:-minerva-mainnet_default}

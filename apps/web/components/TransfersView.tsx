@@ -32,7 +32,7 @@ export function TransfersView() {
   const live = useLiveTransfer(selected);
 
   return (
-    <div className="br-page">
+    <div className="br-page has-tabbar">
       <TopNav />
       <main className="br-wrap br-main">
         <div className="br-intro">

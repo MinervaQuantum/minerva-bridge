@@ -86,7 +86,11 @@ export interface RemoteChainConfig {
   rewardDistributor: HexAddress;
   /** Event the deposit adapter emits; the first Sepolia adapter predates the generic name. */
   depositEvent: "SepoliaMRVBridgeDeposit" | "MRVBridgeDeposit";
-  /** False until the contract set above has been deployed on this chain. */
+  /**
+   * False until the contract set above has been deployed on this chain and the bridge is open on
+   * it. A profile may ship addresses with `deployed: false` (contracts live, deposits paused);
+   * BRIDGE_<KEY>_DEPLOYED=1 flips it on.
+   */
   deployed: boolean;
   /** Chain id, RPC, client and finality tags checked against the live network on this date. */
   verifiedOn?: string;
@@ -278,13 +282,20 @@ export const remoteChainProfiles: Record<RemoteChainKey, RemoteChainConfig> = {
     expectedFinalitySeconds: 20 * 60,
     finality: { kind: "finalized-tag", minConfirmations: 64 },
     maxLogRangeBlocks: 50_000,
-    ...undeployedContracts,
-    // The official MRV ERC-20 (name Minerva, symbol MRV, 18 decimals; docs/05-supply-statement.md).
-    // No bridge contract is deployed against it yet, so the profile stays undeployed.
+    // The official MRV ERC-20 (name Minerva, symbol MRV, 18 decimals; docs/05-supply-statement.md)
+    // and the bridge contracts deployed against it on 2026-12-04 (deployments/robinhood.json). They
+    // are dormant: deposits are paused and no relayer runs until the Minerva mainnet (77139) exists,
+    // so `deployed` stays false and the services ignore the chain until an operator flips it.
     mrvToken: "0xBCc08d83dEFafd003ec20dBAB1De2bf9E9E5E880",
+    rewardDistributor: "0xCb5FBF52477dB34cF4744421717d7ea42B3f78eB",
+    liquidityVault: "0xA69b9c5c46431C746a0761c8D1F48452c39D999a",
+    messageRegistry: "0xd61cefD46eA650325Cf998387E8d7e9019d66106",
+    guardianManager: "0xC318F1C206985393B8C348A67669d5c31c105ea0",
+    feeCollector: "0x17B1DE604709d4757fe4Bc66b01cC5293A6A731f",
+    depositAdapter: "0xB0E7dF10A93F4cbb49AF21CD433cFF661A19cD9e",
     depositEvent: "MRVBridgeDeposit",
     deployed: false,
-    verifiedOn: "2026-12-03",
+    verifiedOn: "2026-12-04",
   },
   ethereum: {
     key: "ethereum",
@@ -585,7 +596,13 @@ export function remoteChainFromEnv(key: RemoteChainKey): RemoteChainConfig {
   };
   const depositEvent = env("DEPOSIT_EVENT");
   if (depositEvent === "SepoliaMRVBridgeDeposit" || depositEvent === "MRVBridgeDeposit") chain.depositEvent = depositEvent;
-  chain.deployed = chain.depositAdapter !== ZERO_ADDRESS && chain.liquidityVault !== ZERO_ADDRESS && chain.mrvToken !== ZERO_ADDRESS;
+  const contractsPresent = chain.depositAdapter !== ZERO_ADDRESS && chain.liquidityVault !== ZERO_ADDRESS && chain.mrvToken !== ZERO_ADDRESS;
+  // A profile that ships addresses with `deployed: false` is dormant (contracts exist, bridge not
+  // open); BRIDGE_<KEY>_DEPLOYED=1 opens it, =0 closes any chain. Profiles without addresses become
+  // deployed as soon as the environment supplies them.
+  const profileDormant = profile.depositAdapter !== ZERO_ADDRESS && !profile.deployed;
+  const deployedOverride = env("DEPLOYED");
+  chain.deployed = contractsPresent && (deployedOverride === undefined ? !profileDormant : deployedOverride === "1" || deployedOverride === "true");
   return chain;
 }
 

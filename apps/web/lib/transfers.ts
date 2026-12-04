@@ -24,6 +24,11 @@ export type StoredTransfer = {
   sourceExplorerUrl?: string;
   destinationExplorerUrl?: string;
   /**
+   * Set when the source transaction reverted or emitted no bridge event: nothing was escrowed and
+   * the relayer will never see a message for it.
+   */
+  failure?: string;
+  /**
    * How the source chain becomes final, for the progress bar. On the fast lane `kind` is
    * `confirmations` with the fast-lane block count, whatever the chain's full rule is.
    */
@@ -252,6 +257,20 @@ export function deriveTracker(transfer: StoredTransfer, live: LiveTransfer): Tra
       state: "todo",
     },
   ];
+
+  // A source transaction that reverted (or was mined without the bridge event) never produced a
+  // message: nothing was escrowed, nothing will be released. Older entries recorded before the
+  // receipt status was checked are recognised by a mined block with no message hash.
+  const sourceFailure =
+    transfer.failure ??
+    (status === "Unknown" && sourceBlock && !transfer.messageHash
+      ? `The ${src} transaction was mined but reverted, so nothing was escrowed and only gas was spent. Check it on the explorer and send the deposit again; the amount after the fee must reach the bridge minimum.`
+      : null);
+  if (sourceFailure) {
+    steps[0].state = "failed";
+    steps[0].detail = sourceBlock ? `Reverted in block ${sourceBlock.toLocaleString("en-US")}` : "Reverted";
+    return { phase: "failed", statusLabel: "Reverted", tone: "bad", steps, progress: null, etaSeconds: null, failure: sourceFailure };
+  }
 
   const failure = status !== "Unknown" ? (FAILURE_TEXT[status as BridgeMessageStatus] ?? null) : null;
   if (failure) {

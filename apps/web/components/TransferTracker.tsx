@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { toMrv, truncate } from "@/lib/format";
 import { deriveTracker, formatEta, type LiveTransfer, type StoredTransfer } from "@/lib/transfers";
+import { LIVE_FAST_LANE, LIVE_MINERVA, LIVE_REMOTE } from "@/lib/deployments";
 
 function StepMark({ state }: { state: "done" | "active" | "todo" | "failed" }) {
   if (state === "done") {
@@ -54,36 +55,58 @@ function CopyButton({ value, label }: { value: string; label: string }) {
   );
 }
 
-export function TransferTracker({ transfer, live }: { transfer: StoredTransfer; live: LiveTransfer }) {
+/**
+ * Live view of one transfer. `embedded` renders the compact form used inside the history drawer;
+ * the default is the panel on /transfers.
+ */
+export function TransferTracker({ transfer, live, embedded = false }: { transfer: StoredTransfer; live: LiveTransfer; embedded?: boolean }) {
   const view = deriveTracker(transfer, live);
   const basePath = process.env.NEXT_PUBLIC_BASE_PATH?.replace(/\/$/, "") ?? "";
   const trackingLink = typeof window !== "undefined" ? `${window.location.origin}${basePath}/transfers/#${transfer.messageHash ?? transfer.sourceTxHash}` : "";
+  const heading = view.phase === "settled" ? "Transfer complete" : view.phase === "failed" ? "Transfer did not complete" : "Transfer in progress";
 
   return (
-    <section aria-labelledby="tracker-heading" className="br-panel br-stack-20">
-      <div className="br-row-between">
-        <h2 id="tracker-heading" className="br-h2">
-          {view.phase === "settled" ? "Transfer complete" : view.phase === "failed" ? "Transfer did not complete" : "Transfer in progress"}
-        </h2>
-        <span className={`br-pill ${view.tone}`}>{view.statusLabel}</span>
-      </div>
-
-      <div className="br-summary">
-        <div>
-          <span className="br-label">
-            {transfer.sourceChainName} → {transfer.destinationChainName}
-          </span>
-          <span className="mono br-big">
-            {toMrv(transfer.amountInWei)} MRV <span className="dim br-mid">→ {toMrv(transfer.amountOutWei)} MRV</span>
-          </span>
-        </div>
-        {view.etaSeconds !== null && view.phase !== "settled" ? (
-          <div className="br-right">
-            <span className="br-label">Estimated arrival</span>
-            <span className="mono br-big">{formatEta(view.etaSeconds)}</span>
+    <section aria-labelledby="tracker-heading" className={embedded ? "bx-live" : "br-panel br-stack-20"}>
+      {embedded ? (
+        <div className="bx-live-head">
+          <div>
+            <span className="br-label" id="tracker-heading">
+              {transfer.sourceChainName} → {transfer.destinationChainName}
+            </span>
+            <span className="mono br-big">
+              {toMrv(transfer.amountInWei)} MRV <span className="dim br-mid">→ {toMrv(transfer.amountOutWei)}</span>
+            </span>
+            {view.etaSeconds !== null && view.phase !== "settled" ? <span className="br-step-detail">about {formatEta(view.etaSeconds)} left</span> : null}
           </div>
-        ) : null}
-      </div>
+          <span className={`br-pill ${view.tone}`}>{view.statusLabel}</span>
+        </div>
+      ) : (
+        <>
+          <div className="br-row-between">
+            <h2 id="tracker-heading" className="br-h2">
+              {heading}
+            </h2>
+            <span className={`br-pill ${view.tone}`}>{view.statusLabel}</span>
+          </div>
+
+          <div className="br-summary">
+            <div>
+              <span className="br-label">
+                {transfer.sourceChainName} → {transfer.destinationChainName}
+              </span>
+              <span className="mono br-big">
+                {toMrv(transfer.amountInWei)} MRV <span className="dim br-mid">→ {toMrv(transfer.amountOutWei)} MRV</span>
+              </span>
+            </div>
+            {view.etaSeconds !== null && view.phase !== "settled" ? (
+              <div className="br-right">
+                <span className="br-label">Estimated arrival</span>
+                <span className="mono br-big">{formatEta(view.etaSeconds)}</span>
+              </div>
+            ) : null}
+          </div>
+        </>
+      )}
 
       {view.failure ? <p className="br-note bad">{view.failure}</p> : null}
 
@@ -158,7 +181,10 @@ export function EmptyTracker() {
       <ol className="br-steps">
         {[
           ["You deposit or lock MRV", "One transaction on the source chain. The amount goes into escrow; nothing is minted anywhere."],
-          ["The source chain confirms", "Up to 1,000 MRV takes the instant lane: released as soon as the source transaction is in a block, about 15 seconds, and re-checked right before paying. Larger transfers wait for full finality: Robinhood Chain Testnet's finalized tag, about 20 minutes; six Minerva blocks, about a minute."],
+          [
+            "The source chain confirms",
+            `${BigInt(LIVE_FAST_LANE.maxAmountWei) > 0n ? `Up to ${toMrv(BigInt(LIVE_FAST_LANE.maxAmountWei))} MRV takes the instant lane: released as soon as the source transaction is in a block, about ${LIVE_FAST_LANE.estimateSeconds} seconds, and re-checked right before paying. Larger transfers wait` : "Every transfer waits"} for full finality: ${LIVE_REMOTE.name}'s finalized tag, about ${Math.round(LIVE_REMOTE.expectedFinalitySeconds / 60)} minutes; ${LIVE_MINERVA.confirmations} Minerva blocks, about ${Math.max(1, Math.round((LIVE_MINERVA.confirmations * LIVE_MINERVA.blockTimeSeconds) / 60))} minute${LIVE_MINERVA.confirmations * LIVE_MINERVA.blockTimeSeconds >= 90 ? "s" : ""}.`,
+          ],
           ["Guardians sign", "Two of three guardians attest the message. A relayer alone cannot move funds."],
           ["The destination pays you", "From inventory the vault already holds, minus the 0.30% fee."],
           ["The source settles", "Your escrow becomes vault inventory. If a transfer cannot complete, guardians attest a cancellation and the escrow is refunded."],

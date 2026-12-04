@@ -9,6 +9,7 @@ import {
   defaultBridgeConfig,
   feeBpsForUtilization,
 } from "@minerva-bridge/bridge-config";
+import { LIVE_MINERVA, LIVE_REMOTE } from "@/lib/deployments";
 
 export type Section = "bridge" | "liquidity" | "rewards" | "history" | "status" | "admin";
 
@@ -239,9 +240,9 @@ function StatusView() {
       <section className="card">
         <h2>Bridge Status</h2>
         <div className="rows">
-          <div className="row"><span>Bridge</span><strong>Live on Minerva testnet 77138 and Robinhood Chain Testnet 46630, test tokens only</strong></div>
+          <div className="row"><span>Bridge</span><strong>Live on {LIVE_MINERVA.name} {LIVE_MINERVA.chainId} and {LIVE_REMOTE.name} {LIVE_REMOTE.chainId}{LIVE_REMOTE.testnet ? ", test tokens only" : ""}</strong></div>
           <div className="row"><span>Relayer</span><strong>Status read live on the bridge page</strong></div>
-          <div className="row"><span>Guardian mode</span><strong>Threshold, 2 of 3 on both chains</strong></div>
+          <div className="row"><span>Guardian mode</span><strong>Threshold, {LIVE_MINERVA.threshold} of {LIVE_MINERVA.guardians} on both chains (ML-DSA-65 on Minerva)</strong></div>
           <div className="row"><span>Paused states</span><strong>None</strong></div>
           <div className="row"><span>Reorg safety</span><strong>Finality wait required</strong></div>
           <div className="row"><span>Release deadline</span><strong>Refused once passed; Expired after +{DEFAULT_EXPIRY_MARGIN_SECONDS / 60} min</strong></div>
@@ -252,9 +253,10 @@ function StatusView() {
       <section className="card">
         <h2>Developer Diagnostics</h2>
         <div className="rows">
-          <div className="row"><span>Minerva vault</span><strong className="mono">0x3Fb3777e302e2d9bfea2C70F7BC70fC43ee8682b</strong></div>
-          <div className="row"><span>Robinhood Chain Testnet vault</span><strong className="mono">0xd61cefD46eA650325Cf998387E8d7e9019d66106</strong></div>
-          <div className="row"><span>Deposit adapter</span><strong className="mono">0xA0062579a7Ad9029714821570b317399BcC4beC9</strong></div>
+          <div className="row"><span>Minerva vault</span><strong className="mono">{LIVE_MINERVA.nativeBridgeVault}</strong></div>
+          <div className="row"><span>{LIVE_REMOTE.name} vault</span><strong className="mono">{LIVE_REMOTE.liquidityVault}</strong></div>
+          <div className="row"><span>Deposit adapter</span><strong className="mono">{LIVE_REMOTE.depositAdapter}</strong></div>
+          <div className="row"><span>MRV token</span><strong className="mono">{LIVE_REMOTE.mrvToken}</strong></div>
           <div className="row"><span>Deployment records</span><strong className="mono">bridge/deployments/</strong></div>
         </div>
       </section>
@@ -302,7 +304,7 @@ export function BridgeWorkspace({ active = "bridge" }: { active?: Section }) {
           <p className="br-eyebrow">Liquidity-backed · no wrapped MRV</p>
           <h1 className="br-h1">{TITLES[active]}</h1>
           <p className="br-lede">
-            Lock native MRV on Minerva or deposit ERC-20 MRV on Robinhood Chain; the relayer waits for finality (the finalized tag on Orbit chains, {defaultBridgeConfig.confirmationsMinerva} blocks on the devnet profile, 6 on the testnet) and guardians attest every release and cancellation.
+            Lock native MRV on Minerva or deposit ERC-20 MRV on Robinhood Chain; the relayer waits for finality (the finalized tag on Orbit chains, {LIVE_MINERVA.confirmations} Minerva blocks) and guardians attest every release and cancellation.
           </p>
         </div>
         <ActiveView active={active} />

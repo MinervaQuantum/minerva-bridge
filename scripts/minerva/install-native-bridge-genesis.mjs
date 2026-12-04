@@ -297,6 +297,39 @@ function buildGuardianAlloc(verifierCode, admin, guardian, mode) {
   return { balance: "0x0", code: verifierCode, storage };
 }
 
+/**
+ * MinervaPQGuardianVerifier at genesis (MINERVA_GUARDIAN_SCHEME=mldsa65). Layout: 0 owner,
+ * 1 hasRole, 2 threshold, 3 guardianKeyHashes[], 4 isGuardianKey, 5 _guardianPublicKeys
+ * (bytes; 1952-byte keys use the long-bytes encoding: slot = 2*len+1, data at keccak(slot)).
+ */
+function buildPQGuardianAlloc(verifierCode, admin, publicKeys, threshold) {
+  if (publicKeys.length === 0) throw new Error("MINERVA_GUARDIAN_PQ_PUBLIC_KEYS is empty");
+  if (!(threshold >= 1n && threshold <= BigInt(publicKeys.length))) throw new Error("MINERVA_GUARDIAN_THRESHOLD must be 1..guardian count");
+  const storage = {
+    [storageKey(0)]: addressStorageValue(admin),
+    [storageKey(2)]: word(threshold),
+    [storageKey(3)]: word(BigInt(publicKeys.length)),
+  };
+  const seen = new Set();
+  publicKeys.forEach((publicKey, index) => {
+    const bytes = hexNoPrefix(publicKey).toLowerCase();
+    if (bytes.length !== 1952 * 2) throw new Error(`guardian public key ${index} is not 1952 bytes`);
+    const keyHash = keccak256(`0x${bytes}`);
+    if (seen.has(keyHash)) throw new Error(`duplicate guardian public key ${index}`);
+    seen.add(keyHash);
+    storage[arrayElementSlot(3n, BigInt(index))] = keyHash;
+    storage[keccak256(encodeAbiParameters([{ type: "bytes32" }, { type: "uint256" }], [keyHash, 4n]))] = boolWord(true);
+    const bytesSlot = keccak256(encodeAbiParameters([{ type: "bytes32" }, { type: "uint256" }], [keyHash, 5n]));
+    storage[bytesSlot] = word(BigInt(bytes.length / 2) * 2n + 1n);
+    const dataStart = BigInt(keccak256(bytesSlot));
+    for (let i = 0; i * 64 < bytes.length; i++) {
+      storage[word(dataStart + BigInt(i))] = `0x${bytes.slice(i * 64, i * 64 + 64).padEnd(64, "0")}`;
+    }
+  });
+  setRole(storage, roles.defaultAdmin, admin);
+  setRole(storage, roles.guardianManager, admin);
+  return { balance: "0x0", code: verifierCode, storage };
+}
 function buildVaultAlloc(vaultCode, admin, guardian, config) {
   const storage = {
     [storageKey(0)]: addressStorageValue(admin),
@@ -386,8 +419,18 @@ async function main() {
     guardianGasBalanceWei: process.env.MINERVA_BRIDGE_GUARDIAN_GAS_BALANCE_WEI || "1000000000000000000000",
   };
 
+  const guardianScheme = (process.env.MINERVA_GUARDIAN_SCHEME || "ecdsa").toLowerCase();
+  if (guardianScheme !== "ecdsa" && guardianScheme !== "mldsa65") throw new Error("MINERVA_GUARDIAN_SCHEME must be ecdsa or mldsa65");
+  const pqPublicKeys = (process.env.MINERVA_GUARDIAN_PQ_PUBLIC_KEYS || "").split(",").map((k) => k.trim()).filter(Boolean);
+  const pqThreshold = BigInt(process.env.MINERVA_GUARDIAN_THRESHOLD || (pqPublicKeys.length ? Math.floor(pqPublicKeys.length / 2) + 1 : 1));
+  config.guardianScheme = guardianScheme;
+  if (guardianScheme === "mldsa65") {
+    config.guardianMode = "threshold";
+    config.pqGuardianKeyHashes = pqPublicKeys.map((k) => keccak256(k));
+    config.pqGuardianThreshold = String(pqThreshold);
+  }
   const registryArtifact = readArtifact("MinervaBridgeMessageRegistry");
-  const verifierArtifact = readArtifact("MinervaBridgeGuardianVerifier");
+  const verifierArtifact = readArtifact(guardianScheme === "mldsa65" ? "MinervaPQGuardianVerifier" : "MinervaBridgeGuardianVerifier");
   const vaultArtifact = readArtifact("MinervaNativeBridgeVault");
   const vaultBytecode = patchImmutableReferences(
     normalizeBytecode(vaultArtifact.deployedBytecode),
@@ -402,12 +445,9 @@ async function main() {
     admin,
     guardian,
   );
-  genesis.alloc[bridgeContracts.guardianVerifier.slice(2).toLowerCase()] = buildGuardianAlloc(
-    normalizeBytecode(verifierArtifact.deployedBytecode),
-    admin,
-    guardian,
-    config.guardianMode,
-  );
+  genesis.alloc[bridgeContracts.guardianVerifier.slice(2).toLowerCase()] = guardianScheme === "mldsa65"
+    ? buildPQGuardianAlloc(normalizeBytecode(verifierArtifact.deployedBytecode), admin, pqPublicKeys, pqThreshold)
+    : buildGuardianAlloc(normalizeBytecode(verifierArtifact.deployedBytecode), admin, guardian, config.guardianMode);
   genesis.alloc[bridgeContracts.nativeBridgeVault.slice(2).toLowerCase()] = buildVaultAlloc(
     vaultBytecode,
     admin,

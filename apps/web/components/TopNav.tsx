@@ -6,6 +6,8 @@ import { usePathname } from "next/navigation";
 import { ConnectButton } from "@rainbow-me/rainbowkit";
 import { useMinervaWallet } from "@/lib/minerva-wallet";
 import { truncate } from "@/lib/format";
+import { LIVE_MINERVA } from "@/lib/deployments";
+import { IS_MAINNET } from "@/lib/network";
 
 const LINKS = [
   { href: "/", label: "Bridge" },
@@ -35,11 +37,11 @@ export function Wordmark() {
   );
 }
 
-export function NavLinks({ active }: { active?: string }) {
+export function NavLinks({ active, className = "br-navlinks", label = "Bridge sections" }: { active?: string; className?: string; label?: string }) {
   const pathname = usePathname();
   const current = active ?? pathname ?? "/";
   return (
-    <nav aria-label="Bridge sections" className="br-navlinks">
+    <nav aria-label={label} className={className}>
       {LINKS.map((link) => {
         const isActive = link.href === "/" ? current === "/" || current === "/bridge" : current.startsWith(link.href);
         return (
@@ -116,7 +118,7 @@ function WalletMenu() {
                 <div className="br-menu-row">
                   <div>
                     <span className="br-menu-title">Minerva Wallet</span>
-                    <span className="br-step-detail">{minerva.address ? `Minerva testnet · ${truncate(minerva.address, 6, 4)}` : minerva.installed ? "Signs the Minerva side with a post-quantum key." : "Browser extension for the Minerva side. Not installed."}</span>
+                    <span className="br-step-detail">{minerva.address ? `${LIVE_MINERVA.name} · ${truncate(minerva.address, 6, 4)}` : minerva.installed ? "Signs the Minerva side with a post-quantum key." : "Browser extension for the Minerva side. Not installed."}</span>
                   </div>
                   {minerva.address ? (
                     <span className="br-pill ok">Connected</span>
@@ -135,20 +137,42 @@ function WalletMenu() {
   );
 }
 
-export function TopNav() {
+/** Optional history control: the clock button in the nav that opens the transfers drawer. */
+export type HistoryControl = { open: boolean; onToggle: () => void; active: number };
+
+export function TopNav({ history }: { history?: HistoryControl }) {
   return (
-    <header className="br-nav">
-      <div className="br-wrap br-nav-row">
-        <Wordmark />
-        <NavLinks />
-        <div className="br-nav-right">
-          <span className="br-pill warn">
-            <Dot tone="warn" />
-            Testnet · test tokens only
-          </span>
-          <WalletMenu />
+    <>
+      <header className="br-nav">
+        <div className="br-wrap br-nav-row">
+          <Wordmark />
+          <NavLinks />
+          <div className="br-nav-right">
+            {IS_MAINNET ? (
+              <span className="br-pill ok" title={`Minerva mainnet, chain ${LIVE_MINERVA.chainId}`}>
+                <Dot tone="ok" />
+                Mainnet
+              </span>
+            ) : (
+              <span className="br-pill warn">
+                <Dot tone="warn" />
+                Testnet · test tokens only
+              </span>
+            )}
+            <WalletMenu />
+            {history ? (
+              <button type="button" className="bx-iconbtn" aria-label="Your transfers" aria-expanded={history.open} onClick={history.onToggle}>
+                <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+                  <circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" strokeWidth="1.5" />
+                  <path d="M8 4.5 V8 L10.5 9.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                </svg>
+                {history.active > 0 ? <span className="bx-badge" aria-label={`${history.active} recent`}>{history.active}</span> : null}
+              </button>
+            ) : null}
+          </div>
         </div>
-      </div>
-    </header>
+      </header>
+      <NavLinks className="bx-tabbar" label="Bridge sections (phone)" />
+    </>
   );
 }

@@ -146,6 +146,15 @@ if [[ -n "$GUARDIAN_MANAGER" ]]; then
 fi
 cast send "$DEPOSIT_ADAPTER" "grantRole(bytes32,address)" "$(cast keccak "RELAYER_ROLE")" "$RELAYER_ADDRESS" --rpc-url "$RPC_URL" --private-key "$ETHEREUM_DEPLOYER_PRIVATE_KEY" >/dev/null
 
+# A mainnet adapter deployed before its Minerva chain exists must not take deposits: an escrowed
+# deposit would have nowhere to be released until the Minerva side is live. The owner (admin)
+# passes the PAUSER_ROLE check; pnpm admin unpauses with pauseDeposits(false) at launch.
+if [[ "${BRIDGE_PAUSE_DEPOSITS_ON_DEPLOY:-0}" == "1" ]]; then
+  echo "[minerva-remote-adapter] pausing deposits on the new adapter (BRIDGE_PAUSE_DEPOSITS_ON_DEPLOY=1)"
+  cast send "$DEPOSIT_ADAPTER" "pauseDeposits(bool)" true --rpc-url "$RPC_URL" --private-key "$ETHEREUM_DEPLOYER_PRIVATE_KEY" >/dev/null
+  [[ "$(cast call "$DEPOSIT_ADAPTER" "depositsPaused()(bool)" --rpc-url "$RPC_URL")" == "true" ]] || fail "adapter reports deposits unpaused after pauseDeposits(true)"
+fi
+
 set_env_value "${PREFIX}_DEPOSIT_ADAPTER" "$DEPOSIT_ADAPTER"
 if [[ "$CHAIN_KEY" == "sepolia" ]]; then
   set_env_value SEPOLIA_DEPOSIT_ADAPTER "$DEPOSIT_ADAPTER"

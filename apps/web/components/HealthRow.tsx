@@ -27,7 +27,7 @@ function pct(used: bigint | null | undefined, cap: bigint | null | undefined): s
   return `${((Number(used) / Number(cap)) * 100).toFixed(1)}%`;
 }
 
-export function HealthRow() {
+export function HealthRow({ compact = false }: { compact?: boolean }) {
   const minerva = useMinervaLedger(LIVE_MINERVA.nativeBridgeVault, LIVE_MINERVA.guardianVerifier);
   const remote = useRemoteLedger(LIVE_REMOTE);
   const [relayer, setRelayer] = useState<{ status: RelayerStatus | null; seenAt: number | null }>({ status: null, seenAt: null });
@@ -53,6 +53,22 @@ export function HealthRow() {
       ? `${remote.threshold} of ${remote.guardians ?? "?"}`
       : "—";
   const sameSet = minerva && remote?.threshold !== null && remote?.threshold !== undefined ? minerva.threshold === remote.threshold && minerva.guardians === remote.guardians : null;
+
+  if (compact) {
+    const relayerLabel = relayer.status ? (relayer.status.ok ? "Relayer online" : "Relayer degraded") : relayer.seenAt ? "Relayer unreachable" : "Relayer …";
+    return (
+      <p aria-label="Bridge health" className="bx-health">
+        <span className={`br-status ${relayer.status ? (relayer.status.ok ? "ok" : "warn") : "muted"}`}>{relayerLabel}</span>
+        <span>
+          Minerva inventory <span className="mono">{minerva ? toMrv(minerva.lp + minerva.protocol, 0) : "—"}</span> MRV
+        </span>
+        <span>
+          {LIVE_REMOTE.name} inventory <span className="mono">{remote ? toMrv(remote.lp + remote.protocol, 0) : "—"}</span> MRV
+        </span>
+        <span>Guardians {guardianValue}</span>
+      </p>
+    );
+  }
 
   return (
     <section aria-label="Bridge health" className="br-tiles">

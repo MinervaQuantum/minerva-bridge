@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { encodeFunctionData, formatUnits, parseEventLogs } from "viem";
+import { BaseError, ContractFunctionRevertedError, encodeFunctionData, formatUnits, parseEventLogs } from "viem";
 import { useAccount, useChainId, usePublicClient, useReadContract, useSwitchChain, useWriteContract } from "wagmi";
 import { ConnectButton } from "@rainbow-me/rainbowkit";
 import { inboundDirection, outboundDirection } from "@minerva-bridge/bridge-config";
@@ -16,21 +16,39 @@ import { useStoredTransfers, type StoredTransfer } from "@/lib/transfers";
 const DEADLINE_SECONDS = 2 * 60 * 60;
 const MINERVA_GAS_RESERVE_WEI = 50_000_000_000_000_000n; // 0.05 MRV kept back for the lock transaction
 
-function ChainTag({ kind }: { kind: "erc20" | "native" }) {
+function MinervaMark({ size = 28 }: { size?: number }) {
   return (
-    <span className="br-tokentag">
-      {kind === "erc20" ? (
-        <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-          <rect x="1" y="1" width="14" height="14" rx="3" fill="none" stroke="var(--ink-2)" strokeWidth="1.5" />
-          <path d="M4 11 L8 5 L12 11" fill="none" stroke="var(--ink)" strokeWidth="1.5" />
-        </svg>
-      ) : (
-        <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-          <circle cx="8" cy="8" r="7" fill="none" stroke="var(--accent)" strokeWidth="1.5" />
-          <path d="M4 11 L8 5 L12 11" fill="none" stroke="var(--ink)" strokeWidth="1.5" />
-        </svg>
-      )}
-      {kind === "erc20" ? "MRV · ERC-20" : "MRV · native"}
+    <svg width={size} height={size} viewBox="0 0 22 22" aria-hidden="true">
+      <circle cx="11" cy="11" r="9.5" fill="var(--surface)" stroke="var(--accent)" strokeWidth="1.5" />
+      <path d="M6 15 L11 6 L16 15" fill="none" stroke="var(--ink)" strokeWidth="1.5" />
+    </svg>
+  );
+}
+
+/** Remote chain mark: a neutral disc with the chain's initial (no third-party logo is bundled). */
+function RemoteMark({ name }: { name: string }) {
+  return <span className="bx-disc" style={{ background: "#2f9d6a" }}>{name.trim().charAt(0).toUpperCase() || "R"}</span>;
+}
+
+function AssetPill({ kind, remoteName }: { kind: "erc20" | "native"; remoteName: string }) {
+  return (
+    <span className="bx-asset">
+      <span className="bx-logo">
+        {kind === "erc20" ? (
+          <>
+            <MinervaMark />
+            <span className="bx-logo-badge" title={remoteName}>
+              <span className="bx-disc" style={{ background: "#2f9d6a", fontSize: 8 }}>{remoteName.trim().charAt(0).toUpperCase() || "R"}</span>
+            </span>
+          </>
+        ) : (
+          <MinervaMark />
+        )}
+      </span>
+      <span className="bx-asset-text">
+        <b>MRV</b>
+        <span>{kind === "erc20" ? `${remoteName} · ERC-20` : "Minerva · native"}</span>
+      </span>
     </span>
   );
 }
@@ -79,6 +97,9 @@ export function TransferCard({ onTracked }: { onTracked: (id: string) => void })
   const amountOutWei = amountWei - feeWei;
   const minWei = minervaLedger?.minBridgeAmount ?? BigInt(LIVE_MINERVA.minBridgeAmountWei);
   const maxWei = minervaLedger?.maxSingleTransfer ?? BigInt(LIVE_MINERVA.maxSingleTransferWei);
+  // Both vaults apply the minimum to the amount after the fee (AmountTooSmall otherwise), so the
+  // smallest amount a wallet can send is the minimum grossed up by the fee, rounded up.
+  const minSendWei = feeBps < 10_000 ? (minWei * 10_000n + BigInt(10_000 - feeBps) - 1n) / BigInt(10_000 - feeBps) : minWei;
   const destinationInventory = toMinerva ? (minervaLedger ? minervaLedger.lp + minervaLedger.protocol : null) : remoteLedger ? remoteLedger.lp + remoteLedger.protocol : null;
 
   // The fast lane: releases up to the cap go out on block inclusion instead of waiting for full
@@ -94,14 +115,17 @@ export function TransferCard({ onTracked }: { onTracked: (id: string) => void })
   const defaultRecipient = toMinerva ? minerva.address ?? "" : evmAddress ?? "";
   const recipient = recipientOverride ?? defaultRecipient;
 
-  // Balances on the source side.
+  // Balances on both sides: the connected wallet on the source chain, the recipient on the
+  // destination chain (the recipient may be a typed-in address rather than a connected wallet).
+  const recipientAddress = isEvmAddress(recipient) ? (recipient as `0x${string}`) : undefined;
+  const erc20Holder = toMinerva ? evmAddress : recipientAddress;
   const erc20Balance = useReadContract({
     address: remote.mrvToken,
     abi: erc20Abi,
     functionName: "balanceOf",
-    args: evmAddress ? [evmAddress] : undefined,
+    args: erc20Holder ? [erc20Holder] : undefined,
     chainId: remote.chainId,
-    query: { enabled: Boolean(evmAddress) && toMinerva, refetchInterval: 20_000 },
+    query: { enabled: Boolean(erc20Holder), refetchInterval: 20_000 },
   });
   const allowance = useReadContract({
     address: remote.mrvToken,
@@ -111,23 +135,26 @@ export function TransferCard({ onTracked }: { onTracked: (id: string) => void })
     chainId: remote.chainId,
     query: { enabled: Boolean(evmAddress) && toMinerva },
   });
+  const minervaHolder = toMinerva ? recipientAddress : minerva.address ?? undefined;
   const [minervaBalance, setMinervaBalance] = useState<bigint | null>(null);
   useEffect(() => {
-    if (!minerva.address) {
+    if (!minervaHolder) {
       setMinervaBalance(null);
       return;
     }
     let alive = true;
-    const load = () => minervaClient.getBalance({ address: minerva.address! }).then((b) => alive && setMinervaBalance(b)).catch(() => alive && setMinervaBalance(null));
+    const load = () => minervaClient.getBalance({ address: minervaHolder }).then((b) => alive && setMinervaBalance(b)).catch(() => alive && setMinervaBalance(null));
     load();
     const timer = window.setInterval(load, 20_000);
     return () => {
       alive = false;
       window.clearInterval(timer);
     };
-  }, [minerva.address, busy]);
+  }, [minervaHolder, busy]);
 
-  const sourceBalance: bigint | null = toMinerva ? ((erc20Balance.data as bigint | undefined) ?? null) : minervaBalance;
+  const erc20Held = (erc20Balance.data as bigint | undefined) ?? null;
+  const sourceBalance: bigint | null = toMinerva ? erc20Held : minervaBalance;
+  const destinationBalance: bigint | null = toMinerva ? minervaBalance : erc20Held;
   const needsApproval = toMinerva && amountWei > 0n && ((allowance.data as bigint | undefined) ?? 0n) < amountWei;
 
   const setFraction = (num: bigint, den: bigint) => {
@@ -139,7 +166,9 @@ export function TransferCard({ onTracked }: { onTracked: (id: string) => void })
 
   const validation = useMemo(() => {
     if (amountWei <= 0n) return { ok: false, msg: "" };
-    if (amountWei < minWei) return { ok: false, msg: `The minimum is ${toMrv(minWei)} MRV.` };
+    if (amountOutWei < minWei) {
+      return { ok: false, msg: `The minimum is ${toMrv(minWei)} MRV after the ${(feeBps / 100).toFixed(2)}% fee: send at least ${toMrv(minSendWei, 6)} MRV.` };
+    }
     if (amountWei > maxWei) return { ok: false, msg: `The maximum per transfer is ${toMrv(maxWei)} MRV.` };
     if (sourceBalance !== null && amountWei > sourceBalance) return { ok: false, msg: "That is more than the connected wallet holds." };
     if (destinationInventory !== null && amountOutWei > destinationInventory) {
@@ -148,7 +177,7 @@ export function TransferCard({ onTracked }: { onTracked: (id: string) => void })
     if (!recipient) return { ok: false, msg: toMinerva ? "Connect Minerva Wallet or enter a Minerva address to receive." : `Connect a ${remote.name} wallet or enter an address to receive.` };
     if (!isEvmAddress(recipient)) return { ok: false, msg: "The recipient is not a valid address." };
     return { ok: true, msg: "" };
-  }, [amountWei, minWei, maxWei, sourceBalance, destinationInventory, amountOutWei, toMinerva, remote.name, recipient]);
+  }, [amountWei, minWei, minSendWei, maxWei, feeBps, sourceBalance, destinationInventory, amountOutWei, toMinerva, remote.name, recipient]);
 
   const remoteClient = usePublicClient({ chainId: remote.chainId });
   const { writeContractAsync } = useWriteContract();
@@ -201,11 +230,20 @@ export function TransferCard({ onTracked }: { onTracked: (id: string) => void })
       }
       setBusy("wallet");
       const deadline = BigInt(Math.floor(Date.now() / 1000) + DEADLINE_SECONDS);
+      const args = [recipient as `0x${string}`, amountWei, deadline] as const;
+      // Dry-run the deposit first: a revert here costs nothing, the same revert after the wallet
+      // confirmation costs gas and leaves a failed transaction behind.
+      try {
+        await remoteClient.simulateContract({ address: remote.depositAdapter, abi: depositAdapterAbi, functionName: "bridgeToMinerva", args, account: evmAddress });
+      } catch (error) {
+        setMessage({ tone: "bad", text: explainRevert(error, `${remote.name} rejected the deposit`) });
+        return;
+      }
       const hash = await writeContractAsync({
         address: remote.depositAdapter,
         abi: depositAdapterAbi,
         functionName: "bridgeToMinerva",
-        args: [recipient as `0x${string}`, amountWei, deadline],
+        args,
         chainId: remote.chainId,
       });
       setBusy("mining");
@@ -213,7 +251,13 @@ export function TransferCard({ onTracked }: { onTracked: (id: string) => void })
       const receipt = await remoteClient.waitForTransactionReceipt({ hash });
       const logs = parseEventLogs({ abi: depositAdapterAbi, logs: receipt.logs, eventName: "MRVBridgeDeposit" });
       const log = logs.find((entry) => entry.transactionHash === hash) ?? logs[0];
-      update(id, { messageHash: log?.args.messageHash as `0x${string}` | undefined, sourceBlockNumber: Number(receipt.blockNumber) });
+      if (receipt.status !== "success" || !log) {
+        const failure = `The deposit transaction reverted on ${remote.name} in block ${receipt.blockNumber.toLocaleString()}. Nothing was escrowed; only gas was spent.`;
+        update(id, { sourceBlockNumber: Number(receipt.blockNumber), failure });
+        setMessage({ tone: "bad", text: failure });
+        return;
+      }
+      update(id, { messageHash: log.args.messageHash as `0x${string}`, sourceBlockNumber: Number(receipt.blockNumber) });
       setAmount("");
       setMessage({
         tone: "ok",
@@ -250,7 +294,13 @@ export function TransferCard({ onTracked }: { onTracked: (id: string) => void })
       const receipt = await minervaClient.waitForTransactionReceipt({ hash });
       const logs = parseEventLogs({ abi: nativeBridgeVaultAbi, logs: receipt.logs, eventName: "NativeMRVLocked" });
       const log = logs.find((entry) => entry.transactionHash === hash) ?? logs[0];
-      update(id, { messageHash: log?.args.messageHash as `0x${string}` | undefined, sourceBlockNumber: Number(receipt.blockNumber) });
+      if (receipt.status !== "success" || !log) {
+        const failure = `The lock transaction reverted on Minerva in block ${receipt.blockNumber.toLocaleString()}. Nothing was escrowed; only gas was spent.`;
+        update(id, { sourceBlockNumber: Number(receipt.blockNumber), failure });
+        setMessage({ tone: "bad", text: failure });
+        return;
+      }
+      update(id, { messageHash: log.args.messageHash as `0x${string}`, sourceBlockNumber: Number(receipt.blockNumber) });
       setAmount("");
       setMessage({
         tone: "ok",
@@ -267,121 +317,126 @@ export function TransferCard({ onTracked }: { onTracked: (id: string) => void })
 
   const sourceName = toMinerva ? remote.name : LIVE_MINERVA.name;
   const destinationName = toMinerva ? LIVE_MINERVA.name : remote.name;
-  const amountLabel = amountWei > 0n ? `${toMrv(amountWei)} MRV` : "MRV";
-  const actionLabel = busy === "wallet" ? "Confirm in your wallet…" : busy === "mining" ? "Waiting for the transaction…" : toMinerva ? (needsApproval ? `Approve ${amountLabel}` : `Deposit ${amountLabel} on ${remote.name}`) : `Lock ${amountLabel} on Minerva`;
+  const amountLabel = `${toMrv(amountWei)} MRV`;
+  const actionLabel =
+    busy === "wallet" ? "Confirm in your wallet…" : busy === "mining" ? "Waiting for the transaction…" : amountWei <= 0n ? "Enter an amount" : needsApproval ? `Approve ${amountLabel}` : `Bridge ${amountLabel}`;
+  const guardianText = minervaLedger ? `${minervaLedger.threshold} of ${minervaLedger.guardians}` : `${LIVE_MINERVA.threshold} of ${LIVE_MINERVA.guardians}`;
+  const destinationDry = destinationInventory !== null && destinationInventory === 0n;
 
   return (
-    <section aria-labelledby="transfer-heading" className="br-panel br-stack-20">
-      <div className="br-row-between">
-        <h2 id="transfer-heading" className="br-h2">
-          Transfer
-        </h2>
-        <span className="br-step-detail">Fee {(feeBps / 100).toFixed(2)}% · inventory read on-chain</span>
+    <section aria-labelledby="transfer-heading" className="bx-card">
+      <div className="bx-card-head">
+        <h1 id="transfer-heading">Bridge</h1>
+        <span className="br-step-detail">
+          {remote.name} ↔ {LIVE_MINERVA.name}
+        </span>
       </div>
 
-      <div className="br-stack-10">
-        <div className="br-field">
-          <div className="br-field-head">
-            <label htmlFor="amount-in">From · {sourceName}</label>
-            <span>
-              Balance <span className="mono dim">{sourceBalance === null ? "—" : `${toMrv(sourceBalance)} MRV`}</span>
-            </span>
-          </div>
-          <div className="br-field-row">
-            <input id="amount-in" className="mono br-amount" type="text" inputMode="decimal" placeholder="0" value={amount} onChange={(e) => setAmount(e.target.value)} aria-label="Amount to bridge" />
-            <ChainTag kind={toMinerva ? "erc20" : "native"} />
-          </div>
-          <div className="br-chips">
-            <button type="button" className="br-chip" onClick={() => setFraction(1n, 4n)} disabled={sourceBalance === null}>
-              25%
-            </button>
-            <button type="button" className="br-chip" onClick={() => setFraction(1n, 2n)} disabled={sourceBalance === null}>
-              50%
-            </button>
-            <button type="button" className="br-chip" onClick={() => setFraction(1n, 1n)} disabled={sourceBalance === null}>
+      <div className="bx-block">
+        <div className="bx-block-row">
+          <label htmlFor="amount-in">From · {sourceName}</label>
+          <span>
+            Balance <span className="mono" style={{ color: "var(--ink-2)" }}>{sourceBalance === null ? "—" : toMrv(sourceBalance)}</span>
+            <button type="button" className="bx-max" onClick={() => setFraction(1n, 1n)} disabled={sourceBalance === null}>
               Max
             </button>
-          </div>
+          </span>
         </div>
-
-        <div className="br-swap">
-          <button
-            type="button"
-            aria-label="Swap direction"
-            onClick={() => {
-              setToMinerva((v) => !v);
-              setRecipientOverride(null);
-              setMessage(null);
-            }}
-          >
-            <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
-              <path d="M5 3 V15 M5 15 L2 12 M5 15 L8 12 M13 15 V3 M13 3 L10 6 M13 3 L16 6" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          </button>
+        <div className="bx-block-main">
+          <AssetPill kind={toMinerva ? "erc20" : "native"} remoteName={remote.name} />
+          <input id="amount-in" className="mono bx-amount" type="text" inputMode="decimal" placeholder="0" value={amount} onChange={(e) => setAmount(e.target.value)} aria-label="Amount to bridge" />
         </div>
-
-        <div className="br-field">
-          <div className="br-field-head">
-            <span>To · {destinationName}</span>
-            <span>
-              Destination inventory <span className="mono dim">{destinationInventory === null ? "—" : `${toMrv(destinationInventory)} MRV`}</span>
-            </span>
-          </div>
-          <div className="br-field-row">
-            <span className="mono br-amount" aria-live="polite">
-              {amountWei > 0n ? toMrv(amountOutWei) : "0"}
-            </span>
-            <ChainTag kind={toMinerva ? "native" : "erc20"} />
-          </div>
-          <div className="br-field-head">
-            {recipientOverride === null ? (
-              <span>
-                Recipient{" "}
-                {recipient ? (
-                  <>
-                    <span className="mono dim">{truncate(recipient, 6, 4)}</span> · {toMinerva ? "your Minerva Wallet" : `your ${remote.name} wallet`}
-                  </>
-                ) : (
-                  <span className="dim">{toMinerva ? "connect Minerva Wallet to fill" : `connect a ${remote.name} wallet to fill`}</span>
-                )}
-              </span>
-            ) : (
-              <input className="mono br-recipient" value={recipientOverride} onChange={(e) => setRecipientOverride(e.target.value)} placeholder={`0x… address on ${destinationName}`} aria-label="Recipient address" />
-            )}
-            <button type="button" className="br-link" onClick={() => setRecipientOverride(recipientOverride === null ? recipient : null)}>
-              {recipientOverride === null ? "Change" : "Use my wallet"}
-            </button>
-          </div>
+        <div className="bx-block-row">
+          <span>{toMinerva ? `ERC-20 · chain ${remote.chainId}` : `native · chain ${LIVE_MINERVA.chainId}`}</span>
+          {!toMinerva ? <span>0.05 MRV kept for gas</span> : null}
         </div>
       </div>
 
-      <dl className="br-quote">
-        <dt>Bridge fee</dt>
+      <div className="bx-swaprow">
+        <button
+          type="button"
+          className="bx-swap"
+          aria-label="Swap direction"
+          onClick={() => {
+            setToMinerva((v) => !v);
+            setRecipientOverride(null);
+            setMessage(null);
+          }}
+        >
+          <svg width="16" height="16" viewBox="0 0 18 18" aria-hidden="true">
+            <path d="M9 3 V15 M9 15 L5 11 M9 15 L13 11" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
+      </div>
+
+      <div className="bx-block">
+        <div className="bx-block-row">
+          <span>To · {destinationName}</span>
+          <span>
+            Balance <span className="mono" style={{ color: "var(--ink-2)" }}>{destinationBalance === null ? "—" : toMrv(destinationBalance)}</span>
+          </span>
+        </div>
+        <div className="bx-block-main">
+          <AssetPill kind={toMinerva ? "native" : "erc20"} remoteName={remote.name} />
+          <span className={`mono bx-amount ${amountWei > 0n ? "" : "empty"}`} aria-live="polite">
+            {amountWei > 0n ? toMrv(amountOutWei) : "0"}
+          </span>
+        </div>
+        <div className="bx-block-row">
+          {recipientOverride === null ? (
+            <span>
+              {recipient ? "Receive to " : "Recipient · "}
+              {recipient ? (
+                <>
+                  <span className="mono" style={{ color: "var(--ink-2)" }}>
+                    {truncate(recipient, 6, 4)}
+                  </span>{" "}
+                  · {toMinerva ? "Minerva Wallet" : `your ${remote.name} wallet`}
+                </>
+              ) : (
+                <span className="dim">{toMinerva ? "connect Minerva Wallet to fill" : `connect a ${remote.name} wallet to fill`}</span>
+              )}
+            </span>
+          ) : (
+            <input className="mono bx-recipient" value={recipientOverride} onChange={(e) => setRecipientOverride(e.target.value)} placeholder={`0x… address on ${destinationName}`} aria-label="Recipient address" />
+          )}
+          <button type="button" className="br-link" onClick={() => setRecipientOverride(recipientOverride === null ? recipient : null)}>
+            {recipientOverride === null ? "Change" : "Use my wallet"}
+          </button>
+        </div>
+        {destinationDry ? (
+          <p className="br-note warn" style={{ marginTop: 0 }}>
+            The {destinationName} vault holds no liquidity yet. Transfers in this direction wait until it is funded; a lock that expires is refunded from escrow.
+          </p>
+        ) : null}
+      </div>
+
+      <dl className="bx-quote">
+        <dt>Fee</dt>
         <dd className="mono">
-          {amountWei > 0n ? `${toMrv(feeWei)} MRV` : "—"} <span className="dim">({(feeBps / 100).toFixed(2)}%)</span>
+          {amountWei > 0n ? `${toMrv(feeWei)} MRV ` : ""}
+          <span className="dim">({(feeBps / 100).toFixed(2)}%)</span>
         </dd>
         <dt>Time to receive</dt>
         <dd>
           {isFast || (fastLaneOpen && amountWei === 0n) ? (
             <>
-              about {fastSeconds} s <span className="dim">· instant lane for releases up to {toMrv(fastMaxWei, 0)} MRV</span>
+              about {fastSeconds} s <span className="dim bx-quote-extra">· instant lane up to {toMrv(fastMaxWei, 0)} MRV</span>
             </>
           ) : (
             <>
-              about {Math.max(1, Math.round(slowSeconds / 60))} min{" "}
-              <span className="dim">
-                {toMinerva ? "· waits for the rollup's finalized tag" : `· ${LIVE_MINERVA.confirmations} Minerva confirmations`}
-                {fastLaneOpen ? ` · up to ${toMrv(fastMaxWei, 0)} MRV would be instant` : ""}
-              </span>
+              about {Math.max(1, Math.round(slowSeconds / 60))} min <span className="dim bx-quote-extra">{toMinerva ? "· rollup finality" : `· ${LIVE_MINERVA.confirmations} Minerva blocks`}</span>
             </>
           )}
         </dd>
-        <dt>Limits</dt>
-        <dd className="mono">
-          min {toMrv(minWei)} · max {toMrv(maxWei)} · daily cap {toMrv(minervaLedger?.dailyCap ?? BigInt(LIVE_MINERVA.dailyTransferCapWei))}
+        <dt>Route</dt>
+        <dd>
+          escrow → {guardianText} guardians → vault
         </dd>
-        <dt>If it cannot complete</dt>
-        <dd>refund to the sender from escrow after guardians attest the cancellation; never on a timer</dd>
+        <dt>Limits</dt>
+        <dd className="mono dim">
+          {toMrv(minWei)} – {toMrv(maxWei, 0)} after fee · {toMrv(minervaLedger?.dailyCap ?? BigInt(LIVE_MINERVA.dailyTransferCapWei), 0)} per day
+        </dd>
       </dl>
 
       {validation.msg ? <p className="br-note warn">{validation.msg}</p> : null}
@@ -393,35 +448,64 @@ export function TransferCard({ onTracked }: { onTracked: (id: string) => void })
           {({ account, chain, openConnectModal, mounted }) => {
             if (!mounted || !account || !chain || !isConnected) {
               return (
-                <button type="button" className="br-primary" onClick={openConnectModal}>
+                <button type="button" className="bx-primary" onClick={openConnectModal}>
                   Connect a {remote.name} wallet
                 </button>
               );
             }
             if (connectedChainId !== remote.chainId) {
               return (
-                <button type="button" className="br-primary" onClick={() => switchChain?.({ chainId: remote.chainId })}>
+                <button type="button" className="bx-primary" onClick={() => switchChain?.({ chainId: remote.chainId })}>
                   Switch to {remote.name}
                 </button>
               );
             }
             return (
-              <button type="button" className="br-primary" disabled={!validation.ok || busy !== null} onClick={depositOnRemote}>
+              <button type="button" className="bx-primary" disabled={!validation.ok || busy !== null} onClick={depositOnRemote}>
                 {actionLabel}
               </button>
             );
           }}
         </ConnectButton.Custom>
       ) : (
-        <button type="button" className="br-primary" disabled={Boolean(minerva.address) && (!validation.ok || busy !== null)} onClick={lockOnMinerva}>
+        <button type="button" className="bx-primary" disabled={Boolean(minerva.address) && (!validation.ok || busy !== null)} onClick={lockOnMinerva}>
           {!minerva.installed ? "Install Minerva Wallet" : minerva.connecting ? "Connecting…" : !minerva.address ? "Connect Minerva Wallet" : actionLabel}
         </button>
       )}
-      <p className="br-step-detail br-center">
-        {toMinerva ? (needsApproval ? "Two wallet confirmations: approve, then deposit." : "One wallet confirmation. The release on Minerva needs nothing from you.") : "Signed in Minerva Wallet with a post-quantum key. The release needs nothing more from you."}
+      <p className="bx-hint">
+        {toMinerva
+          ? needsApproval
+            ? "Two wallet confirmations: approve, then deposit. The release on Minerva needs nothing from you."
+            : "One wallet confirmation. The release on Minerva needs nothing from you."
+          : "Signed in Minerva Wallet with a post-quantum key. The release needs nothing more from you."}
+        {" "}If a transfer cannot complete, the escrow is refunded after guardians attest the cancellation, never on a timer.
       </p>
     </section>
   );
+}
+
+const REVERT_TEXT: Record<string, string> = {
+  AmountTooSmall: "the amount after the fee is below the bridge minimum.",
+  DepositsPaused: "deposits are paused right now.",
+  LocksPaused: "locks are paused right now.",
+  MaxSingleTransferExceeded: "the amount is above the per-transfer maximum.",
+  DailyTransferCapExceeded: "today's transfer cap is used up; try again tomorrow.",
+  InvalidRecipient: "the recipient address is empty.",
+  InvalidDeadline: "the deadline is already in the past; check your device clock.",
+  TransferFailed: "the token transfer failed; check the allowance and balance.",
+  ERC20InsufficientAllowance: "the approved allowance is below the amount; approve again.",
+  ERC20InsufficientBalance: "the wallet holds less MRV than the amount.",
+};
+
+/** A one-line reason for a simulated or mined revert, from the contract's custom error when there is one. */
+function explainRevert(error: unknown, prefix: string): string {
+  if (error instanceof BaseError) {
+    const revert = error.walk((e) => e instanceof ContractFunctionRevertedError) as ContractFunctionRevertedError | null;
+    const name = revert?.data?.errorName ?? revert?.reason;
+    if (name) return `${prefix}: ${REVERT_TEXT[name] ?? `${name}.`}`;
+    return `${prefix}: ${shortError(error.shortMessage || error.message)}`;
+  }
+  return `${prefix}: ${error instanceof Error ? shortError(error.message) : "unknown reason"}.`;
 }
 
 function shortError(text: string): string {

@@ -26,8 +26,9 @@ parent Sepolia. Mainnet: chain id 4663, RPC `https://rpc.mainnet.chain.robinhood
 `https://robinhoodchain.blockscout.com`, parent Ethereum. Both were checked on 2026-11-26 (Nitro
 v3.13, finalized tag served).
 
-What exists for Robinhood Chain today is the configuration, the contracts and the relayer path; no
-contract has been deployed there and no MRV ERC-20 exists on it. The order of work:
+The testnet side (chain 46630) has been live against a test MRV token since 2026-12-03, and the
+mainnet contracts were deployed dormant against the official MRV token on 2026-12-04 (see
+"Robinhood Chain mainnet" below). The order of work for a fresh network:
 
 1. Deploy or designate the MRV ERC-20 on the target Robinhood network. On the testnet
    `BRIDGE_DEPLOY_TEST_MRV=1 pnpm deploy:robinhood-testnet -- --broadcast` deploys `MockMRV`;
@@ -45,6 +46,44 @@ contract has been deployed there and no MRV ERC-20 exists on it. The order of wo
 The relayer treats a Robinhood deposit as final only when the node's `finalized` tag covers it
 (about 20 minutes). Public RPCs cap `eth_getLogs` spans; the relayer scans in
 `BRIDGE_ROBINHOOD_TESTNET_MAX_LOG_RANGE_BLOCKS` chunks (50,000 accepted on 2026-11-26).
+
+#### Robinhood Chain mainnet (chain 4663)
+
+The mainnet side is deployed against the official MRV ERC-20
+`0xBCc08d83dEFafd003ec20dBAB1De2bf9E9E5E880` (docs/05-supply-statement.md) from a separate env
+file, `.env.mainnet.local` (gitignored; `MINERVA_CHAIN_ID=77139`, `BRIDGE_ROBINHOOD_*`), so no
+mainnet address ever lands in the testnet env. `pnpm deploy:robinhood`, `deploy:robinhood-adapter`,
+`guardians:robinhood` and `seed:robinhood-liquidity` all read it. The Minerva mainnet launched on
+2026-12-04; until then these contracts were deployed dormant:
+
+1. Fund the deployer (`ETHEREUM_DEPLOYER_ADDRESS` in `~/.minerva/bridge-deployer.env`) with ETH on
+   Robinhood Chain. Gas is ~0.02 gwei; the whole deployment is well under 0.001 ETH.
+2. `pnpm deploy:robinhood` (dry run), then `pnpm deploy:robinhood -- --broadcast`: reward
+   distributor, liquidity vault, message registry, guardian manager (deployer as 1-of-1 placeholder),
+   fee collector, wired for Minerva chain id 77139.
+3. `pnpm deploy:robinhood-adapter -- --broadcast`. `BRIDGE_PAUSE_DEPOSITS_ON_DEPLOY=1` in the env
+   file makes the script call `pauseDeposits(true)` right after creation and verify it: nobody can
+   escrow MRV before there is a Minerva chain to release it on.
+   Sources are verified on Sourcify (`forge verify-contract --chain 4663 --verifier sourcify`,
+   exact match for all six on 2026-12-04); the Blockscout API sits behind a Cloudflare challenge, so
+   `--verifier blockscout` fails from scripts and Blockscout imports the Sourcify match instead.
+   The chain stays dormant for the services until `BRIDGE_ROBINHOOD_DEPLOYED=1` is set.
+4. `pnpm guardians:import-keys` (interactive: stores the guardian private keys in
+   `~/.minerva/bridge-mainnet-keys.env`, mode 600, plus a gpg-encrypted backup, and writes the
+   derived addresses into the env file), then `pnpm guardians:robinhood` to replace the placeholder
+   guardian. Done on 2026-12-04: 2-of-3, deployer removed (deployments/robinhood.json). These are secp256k1 keys: Robinhood Chain has no ML-DSA
+   precompile (docs/security-assumptions.md).
+5. Move ownership and the admin roles of every contract to a Safe. Safe 1.4.1 is deployed at its
+   canonical addresses on Robinhood Chain (singleton `0x29fcB43b46531BcA003ddC8FCB67FFE91900C762`,
+   proxy factory `0x4e1DCf7AD4e460CfD30791CCC4F9c8a4f820ec67`).
+6. At the Minerva mainnet launch: register `4663:<mrv>` as a remote chain of the mainnet vault,
+   start the relayer with `BRIDGE_REMOTE_CHAINS=robinhood`, seed or let LPs fund the Robinhood vault
+   for the Minerva -> Robinhood direction, then `pauseDeposits(false)` from the admin.
+   Done on 2026-12-04, the day the Minerva mainnet launched: services run on host 1 from
+   `infra/docker-compose.minerva-mainnet.yml` (relayer in execute mode, instant lane up to 1,000 MRV with a 5,000 MRV exposure cap since 2026-12-04, ML-DSA-65
+   guardians, Minerva RPC over the node's docker network), `PAUSER_ROLE` granted to the deployer and
+   `pauseDeposits(false)` sent. The Robinhood liquidity vault still holds 0 MRV, so the Minerva ->
+   Robinhood direction waits for LP or protocol liquidity (`pnpm seed:robinhood-liquidity`).
 
 #### Exercising the testnet end to end
 

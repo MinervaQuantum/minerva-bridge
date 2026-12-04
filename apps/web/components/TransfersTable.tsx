@@ -4,8 +4,11 @@ import { toMrv, truncate } from "@/lib/format";
 import { useTransferStatuses, type StoredTransfer } from "@/lib/transfers";
 import type { RelayerMessage } from "@/lib/api";
 
-function statusView(record: RelayerMessage | undefined): { label: string; tone: "ok" | "warn" | "bad" | "muted" } {
+export function statusView(record: RelayerMessage | undefined, transfer?: StoredTransfer): { label: string; tone: "ok" | "warn" | "bad" | "muted" } {
   const status = record?.status ?? "Unknown";
+  if (status === "Unknown" && transfer && (transfer.failure || (transfer.sourceBlockNumber && !transfer.messageHash))) {
+    return { label: "Reverted", tone: "bad" };
+  }
   switch (status) {
     case "Executed":
       return record?.sourceConfirmTxHash ? { label: "Settled", tone: "ok" } : { label: "Released", tone: "ok" };
@@ -33,7 +36,7 @@ function statusView(record: RelayerMessage | undefined): { label: string; tone: 
   }
 }
 
-function when(ts: number): string {
+export function when(ts: number): string {
   const d = new Date(ts);
   const today = new Date();
   const sameDay = d.toDateString() === today.toDateString();
@@ -78,7 +81,7 @@ export function TransfersTable({
             <tbody>
               {transfers.map((t) => {
                 const record = t.messageHash ? records[t.messageHash] : undefined;
-                const status = statusView(record);
+                const status = statusView(record, t);
                 return (
                   <tr key={t.id} data-selected={t.id === selectedId || undefined} onClick={onSelect ? () => onSelect(t.id) : undefined} style={onSelect ? { cursor: "pointer" } : undefined}>
                     <td style={{ whiteSpace: "nowrap" }}>{when(t.createdAt)}</td>

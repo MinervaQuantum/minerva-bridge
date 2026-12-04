@@ -2,6 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { isEvmAddress } from "@/lib/format";
+import { IS_MAINNET } from "@/lib/network";
 
 export type MinervaProvider = {
   isMinerva?: boolean;
@@ -19,7 +20,7 @@ declare global {
   }
 }
 
-export const MINERVA_WALLET_DOWNLOADS = "https://testnet.minervachain.org/downloads/";
+export const MINERVA_WALLET_DOWNLOADS = IS_MAINNET ? "https://minervachain.org/wallet/" : "https://testnet.minervachain.org/downloads/";
 
 function isMinervaProvider(provider: unknown): provider is MinervaProvider {
   if (!provider || typeof provider !== "object") return false;

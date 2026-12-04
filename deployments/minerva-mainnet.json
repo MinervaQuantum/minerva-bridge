@@ -1,0 +1,45 @@
+{
+  "network": "minerva-mainnet",
+  "chainId": 77139,
+  "deployedAt": "2026-12-04T03:00:00Z",
+  "deploymentMode": "genesis-native-bridge-contracts",
+  "genesisHash": "0xc6c1ed201cf79b13116217843a4711628f02d58bedfa4100a7fb3b4385f7dd07",
+  "bridgeAdmin": "0x1B8b01c78A71139A2796ce34a306304A58Cbc613",
+  "bridgeRelayer": "0x5D43f0D008fBcF441145aC547bc8b967247D2fC3",
+  "guardianMode": "threshold",
+  "guardianScheme": "ML-DSA-65",
+  "guardians": [
+    "0x2b11ea294201ddcff0f21640f813ea10345ce8165cce1dae80604dd606b980ce",
+    "0x372ba0342491299860d6afbd161b91d3cc86845e3c3c620da31b0fbb0d1352d7",
+    "0x13a25acb440a0d5184b3c6f90ec7deda304b35da3b8a18e1977ff6fdf3603c46"
+  ],
+  "threshold": 2,
+  "contracts": {
+    "registry": "0x0000000000000000000000000000000000000301",
+    "guardianVerifier": "0x0000000000000000000000000000000000000302",
+    "nativeBridgeVault": "0x0000000000000000000000000000000000000303"
+  },
+  "remoteChains": [
+    {
+      "chainId": 4663,
+      "mrvToken": "0xBCc08d83dEFafd003ec20dBAB1De2bf9E9E5E880"
+    }
+  ],
+  "config": {
+    "minBridgeAmountWei": "1000000000000000000",
+    "maxSingleTransferWei": "100000000000000000000000",
+    "dailyTransferCapWei": "500000000000000000000000",
+    "bridgeFeeBps": 30,
+    "expiryMarginSeconds": 900,
+    "nativeLiquidityWei": "994141665000000000000000000",
+    "fastLane": {
+      "enabledOn": "2026-12-04",
+      "maxAmountMrv": "1000",
+      "maxExposureMrv": "5000",
+      "minervaConfirmations": 3,
+      "remoteConfirmations": 1,
+      "note": "relayer env BRIDGE_FAST_LANE_*; releases above the cap wait for full finality"
+    }
+  },
+  "note": "Mainnet pairing with Robinhood Chain (4663). The three bridge contracts are genesis allocations, not runtime deployments; the vault's native liquidity is the 994,141,665 MRV bridge reserve of docs/05-supply-statement.md."
+}

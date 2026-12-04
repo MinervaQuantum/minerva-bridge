@@ -1,6 +1,6 @@
 import type { NextConfig } from "next";
 
-// Hosted under a path prefix (https://testnet.minervachain.org/bridge) until the bridge subdomain
+// Hosted under a path prefix (https://<network host>/bridge) until the bridge subdomain
 // exists; NEXT_PUBLIC_BASE_PATH is empty for a root deployment.
 const basePath = process.env.NEXT_PUBLIC_BASE_PATH?.trim().replace(/\/$/, "") || "";
 
@@ -12,6 +12,7 @@ for (const [from, to] of [
   ["BRIDGE_FAST_LANE_MINERVA_CONFIRMATIONS", "NEXT_PUBLIC_BRIDGE_FAST_LANE_MINERVA_CONFIRMATIONS"],
   ["BRIDGE_FAST_LANE_REMOTE_CONFIRMATIONS", "NEXT_PUBLIC_BRIDGE_FAST_LANE_REMOTE_CONFIRMATIONS"],
   ["MINERVA_CONFIRMATIONS", "NEXT_PUBLIC_MINERVA_CONFIRMATIONS"],
+  ["BRIDGE_NETWORK", "NEXT_PUBLIC_BRIDGE_NETWORK"],
 ] as const) {
   const value = process.env[to]?.trim() || process.env[from]?.trim();
   if (value) publicEnv[to] = value;
