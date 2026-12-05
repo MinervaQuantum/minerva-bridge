@@ -12,6 +12,7 @@ import { isEvmAddress, parseMrv, toMrv, truncate } from "@/lib/format";
 import { minervaClient, useMinervaLedger, useRemoteLedger } from "@/lib/inventory";
 import { useMinervaWallet } from "@/lib/minerva-wallet";
 import { useStoredTransfers, type StoredTransfer } from "@/lib/transfers";
+import { classifyRecipient, type RecipientFacts, type RecipientVerdict } from "@/lib/recipientGuard";
 
 const DEADLINE_SECONDS = 2 * 60 * 60;
 const MINERVA_GAS_RESERVE_WEI = 50_000_000_000_000_000n; // 0.05 MRV kept back for the lock transaction
@@ -164,6 +165,71 @@ export function TransferCard({ onTracked }: { onTracked: (id: string) => void })
     setAmount(formatUnits(value, 18).replace(/\.?0+$/, "") || "0");
   };
 
+  // Recipient guard: read what both chains know about a typed-in recipient, and refuse one that
+  // could never spend what it receives (see lib/recipientGuard.ts).
+  const remoteGuardClient = usePublicClient({ chainId: remote.chainId });
+  const [recipientFacts, setRecipientFacts] = useState<{ address: string; facts: RecipientFacts } | null>(null);
+  const [recipientConfirmed, setRecipientConfirmed] = useState<string | null>(null);
+  const recipientIsConnected = toMinerva
+    ? Boolean(minerva.address && recipient.toLowerCase() === minerva.address.toLowerCase())
+    : Boolean(evmAddress && recipient.toLowerCase() === evmAddress.toLowerCase());
+  useEffect(() => {
+    if (!isEvmAddress(recipient) || recipientIsConnected) return;
+    let cancelled = false;
+    const address = recipient as `0x${string}`;
+    const timer = setTimeout(async () => {
+      // A failed read stays unknown (undefined). It is kept apart from "no code": viem's getCode
+      // returns undefined for an address without bytecode.
+      type Read<T> = { ok: true; value: T } | { ok: false };
+      const read = <T,>(p: Promise<T> | undefined): Promise<Read<T>> =>
+        p ? p.then((value) => ({ ok: true as const, value }), () => ({ ok: false as const })) : Promise.resolve({ ok: false as const });
+      const [remoteCode, remoteNonce, minervaCode, minervaNonce, control] = await Promise.all([
+        read(remoteGuardClient?.getCode({ address })),
+        read(remoteGuardClient?.getTransactionCount({ address })),
+        read(minervaClient.getCode({ address })),
+        read(minervaClient.getTransactionCount({ address })),
+        read(minervaClient.request({ method: "minerva_getAccountControl" as never, params: [address] as never }) as Promise<{ exists?: boolean } | null>),
+      ]);
+      if (cancelled) return;
+      const hasCode = (r: Read<string | undefined>) => (r.ok ? Boolean(r.value && r.value !== "0x") : undefined);
+      setRecipientFacts({
+        address: address.toLowerCase(),
+        facts: {
+          remoteHasCode: hasCode(remoteCode),
+          remoteNonce: remoteNonce.ok ? BigInt(remoteNonce.value) : undefined,
+          minervaHasCode: hasCode(minervaCode),
+          minervaNonce: minervaNonce.ok ? BigInt(minervaNonce.value) : undefined,
+          minervaControlRecord: control.ok ? Boolean(control.value?.exists) : undefined,
+        },
+      });
+    }, 350);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [recipient, recipientIsConnected, remoteGuardClient]);
+  const recipientVerdict: RecipientVerdict | "checking" | null = useMemo(() => {
+    if (!isEvmAddress(recipient)) return null;
+    if (recipientIsConnected) return { status: "ok" };
+    if (!recipientFacts || recipientFacts.address !== recipient.toLowerCase()) return "checking";
+    return classifyRecipient(
+      {
+        direction: toMinerva ? "toMinerva" : "toRemote",
+        recipient,
+        remoteName: remote.name,
+        minervaAddress: minerva.address,
+        remoteAddress: evmAddress,
+        knownContracts: [remote.mrvToken, remote.depositAdapter, remote.liquidityVault, remote.guardianManager, minervaVault, minervaVerifier].filter(Boolean) as string[],
+      },
+      recipientFacts.facts,
+    );
+  }, [recipient, recipientIsConnected, recipientFacts, toMinerva, remote, minerva.address, evmAddress, minervaVault, minervaVerifier]);
+  const recipientNeedsConfirm = recipientVerdict !== null && recipientVerdict !== "checking" && recipientVerdict.status === "confirm";
+  const recipientOk =
+    recipientVerdict !== null &&
+    recipientVerdict !== "checking" &&
+    (recipientVerdict.status === "ok" || (recipientVerdict.status === "confirm" && recipientConfirmed === `${toMinerva}:${recipient.toLowerCase()}`));
+
   const validation = useMemo(() => {
     if (amountWei <= 0n) return { ok: false, msg: "" };
     if (amountOutWei < minWei) {
@@ -176,8 +242,11 @@ export function TransferCard({ onTracked }: { onTracked: (id: string) => void })
     }
     if (!recipient) return { ok: false, msg: toMinerva ? "Connect Minerva Wallet or enter a Minerva address to receive." : `Connect a ${remote.name} wallet or enter an address to receive.` };
     if (!isEvmAddress(recipient)) return { ok: false, msg: "The recipient is not a valid address." };
+    if (recipientVerdict === "checking") return { ok: false, msg: "Checking the recipient on both chains…" };
+    if (recipientVerdict && recipientVerdict.status === "block") return { ok: false, msg: recipientVerdict.reason };
+    if (!recipientOk) return { ok: false, msg: "" };
     return { ok: true, msg: "" };
-  }, [amountWei, minWei, minSendWei, maxWei, feeBps, sourceBalance, destinationInventory, amountOutWei, toMinerva, remote.name, recipient]);
+  }, [amountWei, minWei, minSendWei, maxWei, feeBps, sourceBalance, destinationInventory, amountOutWei, toMinerva, remote.name, recipient, recipientVerdict, recipientOk]);
 
   const remoteClient = usePublicClient({ chainId: remote.chainId });
   const { writeContractAsync } = useWriteContract();
@@ -404,6 +473,19 @@ export function TransferCard({ onTracked }: { onTracked: (id: string) => void })
             {recipientOverride === null ? "Change" : "Use my wallet"}
           </button>
         </div>
+        {recipientNeedsConfirm ? (
+          <div className="br-note warn" style={{ marginTop: 0 }} role="group" aria-label="Recipient check">
+            <p style={{ margin: 0 }}>{recipientVerdict.reason}</p>
+            <label style={{ display: "flex", gap: 8, alignItems: "flex-start", marginTop: 6, cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={recipientConfirmed === `${toMinerva}:${recipient.toLowerCase()}`}
+                onChange={(e) => setRecipientConfirmed(e.target.checked ? `${toMinerva}:${recipient.toLowerCase()}` : null)}
+              />
+              <span>{recipientVerdict.confirmLabel}</span>
+            </label>
+          </div>
+        ) : null}
         {destinationDry ? (
           <p className="br-note warn" style={{ marginTop: 0 }}>
             The {destinationName} vault holds no liquidity yet. Transfers in this direction wait until it is funded; a lock that expires is refunded from escrow.
