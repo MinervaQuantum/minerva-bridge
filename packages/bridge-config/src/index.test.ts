@@ -174,7 +174,7 @@ assert.deepEqual(
 
 // Fast lane: off by default; enabled by an amount cap; the quote reports the lane and a short estimate.
 {
-  const { fastLaneEnabled, fastLaneEligible, fastLaneConfirmations, fastLaneEstimateSeconds, describeFastLane } = await import("./index.js");
+  const { fastLaneEnabled, fastLaneEligible, fastLaneOpen, fastLaneConfirmations, fastLaneEstimateSeconds, describeFastLane } = await import("./index.js");
   assert.equal(fastLaneEnabled(defaultBridgeConfig), false);
   assert.equal(fastLaneEligible(defaultBridgeConfig, "1"), false);
   assert.equal(describeFastLane(defaultBridgeConfig).enabled, false);
@@ -202,6 +202,25 @@ assert.deepEqual(
   assert.equal(slowQuote.lane, "final");
   assert.equal(slowQuote.estimatedSourceConfirmations, 32);
   assert.equal(slowQuote.estimatedTimeSeconds, remoteChainProfiles.sepolia.expectedFinalitySeconds);
+
+  // Outbound lane closed on its own: fast confirmations not below the full Minerva count.
+  assert.equal(describeFastLane(fastConfig).minervaOutbound, true);
+  process.env.MINERVA_CONFIRMATIONS = "360";
+  process.env.BRIDGE_FAST_LANE_MINERVA_CONFIRMATIONS = "360";
+  const inboundOnly = getBridgeConfigFromEnv();
+  assert.equal(fastLaneOpen(inboundOnly, "sepolia_to_minerva"), true);
+  assert.equal(fastLaneOpen(inboundOnly, "minerva_to_sepolia"), false);
+  assert.equal(fastLaneEligible(inboundOnly, "1000000000000000000", "sepolia_to_minerva"), true);
+  assert.equal(fastLaneEligible(inboundOnly, "1000000000000000000", "minerva_to_sepolia"), false);
+  assert.equal(describeFastLane(inboundOnly).enabled, true);
+  assert.equal(describeFastLane(inboundOnly).minervaOutbound, false);
+  const outQuote = quoteBridgeTransfer({ direction: "minerva_to_sepolia", amountWei: "100000000000000000000", availableLiquidityWei: "1000000000000000000000", config: inboundOnly });
+  assert.equal(outQuote.lane, "final");
+  assert.equal(outQuote.estimatedSourceConfirmations, 360);
+  const inQuote = quoteBridgeTransfer({ direction: "sepolia_to_minerva", amountWei: "100000000000000000000", availableLiquidityWei: "1000000000000000000000", config: inboundOnly });
+  assert.equal(inQuote.lane, "fast");
+  delete process.env.MINERVA_CONFIRMATIONS;
+  delete process.env.BRIDGE_FAST_LANE_MINERVA_CONFIRMATIONS;
 
   process.env.BRIDGE_FAST_LANE_MAX_MRV_WEI = "1.5";
   assert.throws(() => getBridgeConfigFromEnv(), /non-negative integer wei/);

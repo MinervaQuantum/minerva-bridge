@@ -1,0 +1,22 @@
+{
+  "name": "@minerva-bridge/lp-fee-share",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "src/index.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "NODE_ENV=test tsx src/core.test.ts && NODE_ENV=test tsx src/referral.test.ts",
+    "dev": "tsx src/index.ts"
+  },
+  "dependencies": {
+    "@minerva-bridge/bridge-config": "workspace:*",
+    "pg": "^8.20.0",
+    "viem": "^2.49.3"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.20.0"
+  }
+}

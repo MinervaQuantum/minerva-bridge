@@ -13,6 +13,8 @@ const LINKS = [
   { href: "/", label: "Bridge" },
   { href: "/transfers", label: "Transfers" },
   { href: "/liquidity", label: "Liquidity" },
+  { href: "/stats", label: "Stats" },
+  { href: "/refer", label: "Refer" },
   { href: "/status", label: "Status" },
 ];
 

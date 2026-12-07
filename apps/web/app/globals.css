@@ -1333,7 +1333,7 @@ dl {
     bottom: 0;
     z-index: 30;
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(6, minmax(0, 1fr));
     border-top: 1px solid var(--line-soft);
     background: var(--navy);
     font-size: 11px;
@@ -1378,4 +1378,210 @@ dl {
   .bx-swap {
     transition: none;
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* Liquidity page (/liquidity)                                          */
+/* ------------------------------------------------------------------ */
+.lq-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.lq-stat {
+  background: var(--navy-2);
+  border: 1px solid var(--line-soft);
+  border-radius: 16px;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.lq-k {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+.lq-v {
+  font-size: 22px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.lq-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr));
+  gap: 16px;
+  margin-bottom: 16px;
+  align-items: start;
+}
+.lq-card {
+  gap: 12px;
+  margin-bottom: 16px;
+  min-width: 0;
+}
+.lq-grid .lq-card {
+  margin-bottom: 0;
+}
+.lq-h {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+}
+.lq-card p {
+  margin: 0;
+  color: var(--ink-2);
+  line-height: 1.6;
+}
+.lq-unit {
+  color: var(--ink-2);
+  font-weight: 600;
+  margin-left: 10px;
+}
+.lq-rows {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 8px 16px;
+  margin: 0;
+  font-size: 13px;
+}
+.lq-rows dt {
+  color: var(--ink-3);
+}
+.lq-rows dd {
+  margin: 0;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.lq-secondary {
+  background: transparent;
+  color: var(--ink);
+  border: 1px solid var(--line);
+}
+.lq-requests {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.lq-requests li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: 12px;
+  background: var(--surface);
+  font-size: 13px;
+}
+.lq-actions {
+  display: flex;
+  gap: 6px;
+}
+.lq-mini {
+  min-height: 34px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+.lq-mini:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.lq-risk ul {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--ink-2);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  line-height: 1.6;
+}
+.lq-risk strong {
+  color: var(--ink);
+}
+
+/* Stats page: weekly bars */
+.st-chart {
+  margin: 4px 0 18px;
+}
+.st-bars {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  align-items: end;
+  gap: 6px;
+  height: 120px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.st-bar {
+  height: 100%;
+  display: flex;
+  align-items: flex-end;
+}
+.st-fill {
+  display: block;
+  width: 100%;
+  border-radius: 6px 6px 0 0;
+  background: var(--accent);
+  opacity: 0.85;
+}
+.st-axis {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+/* Refer page */
+.rf-label {
+  display: block;
+  margin: 10px 0 6px;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+.rf-input {
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line-soft);
+  background: var(--navy);
+  color: var(--ink);
+  font-size: 14px;
+}
+.rf-input:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.rf-linkbox {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 14px;
+}
+.rf-linkbox .bx-primary {
+  width: auto;
+  padding-inline: 20px;
+}
+.rf-linktext {
+  flex: 1 1 240px;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.rf-list {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 8px;
+  color: var(--ink-2);
 }

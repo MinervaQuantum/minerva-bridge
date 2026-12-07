@@ -66,5 +66,23 @@
     "relayerPQAccount": "0x5D43f0D008fBcF441145aC547bc8b967247D2fC3",
     "services": "host minerva-mainnet-1, bridge/infra/docker-compose.minerva-mainnet.yml, https://mainnet.minervachain.org/bridge",
     "fastLane": "up to 1,000 MRV released after 1 Robinhood block (sequencer confirmation), 5,000 MRV exposure cap, since 2026-12-04"
+  },
+  "lpFeeShare": {
+    "bps": 5000,
+    "description": "Half of every bridge fee (both directions) is paid to liquidity providers: once a week the payer adds that MRV to the vault's LP inventory with replenish(lpAmount, 0), which raises the value of every LP share. The other half stays with the protocol.",
+    "payer": "0x972ff91Ec7DfdE53e3FcBF0ADC43DEAA80D8440D",
+    "intervalSeconds": 604800,
+    "countsTransfersFrom": "2026-12-07T00:00:00Z",
+    "logsFromBlock": 131600000,
+    "live": true,
+    "note": "Service services/lp-fee-share; key in ~/.minerva/bridge-lp-fee-payer.env and LP_FEE_SHARE_PAYER_PRIVATE_KEY in the host secrets. live flips to true once the payer is funded with MRV and ETH and the service runs in execute mode."
+  },
+  "referralShare": {
+    "bps": 1000,
+    "description": "Referrers earn 10 % of the bridge fee on every transfer they referred, paid weekly in MRV on Robinhood Chain by the lpFeeShare payer, on top of the LP share. A referral is the 24-byte suffix <20-byte referrer><\"mrvr\"> appended to the call data of bridgeToMinerva or lockNativeMRVTo; the bridge page adds it for links with ?ref=<address>. Self-referrals (sender or recipient) and bridge contracts never count.",
+    "tag": "0x6d727672",
+    "countsTransfersFrom": "2026-12-07T00:00:00Z",
+    "minPayoutWei": "100000000000000000",
+    "linkBase": "https://mainnet.minervachain.org/bridge/"
   }
 }

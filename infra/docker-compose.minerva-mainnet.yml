@@ -91,6 +91,23 @@ services:
       - bridge-relayer
       - bridge-indexer
 
+  # Pays LPs their share of the bridge fees once a week (services/lp-fee-share). Starts in dry-run;
+  # set LP_FEE_SHARE_MODE=execute in .env.mainnet.local once the payer (deployments/robinhood.json
+  # lpFeeShare.payer) holds MRV and ETH. Its key is LP_FEE_SHARE_PAYER_PRIVATE_KEY in the secrets file.
+  lp-fee-share:
+    <<: *service
+    command: ["sh", "-c", "corepack enable && exec pnpm --silent lp-fee-share:dev"]
+    environment:
+      <<: *service-env
+      LP_FEE_SHARE_PORT: "18704"
+    ports:
+      - "127.0.0.1:18704:18704"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      bridge-relayer:
+        condition: service_started
+
   bridge-web:
     <<: *service
     command: ["sh", "-c", "corepack enable && pnpm --silent --filter @minerva-bridge/web build && exec pnpm --silent --filter @minerva-bridge/web start"]
@@ -104,6 +121,8 @@ services:
       NEXT_PUBLIC_BRIDGE_API_URL: https://mainnet.minervachain.org/bridge/indexer
       NEXT_PUBLIC_MINERVA_RPC_URL: https://mainnet.minervachain.org/rpc
       NEXT_TELEMETRY_DISABLED: "1"
+      # Server-side only: /bridge/api/rewards/* passes reads through to the fee-share service.
+      BRIDGE_REWARDS_INTERNAL_URL: http://lp-fee-share:18704
     ports:
       - "127.0.0.1:18703:3040"
     depends_on:

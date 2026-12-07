@@ -299,3 +299,56 @@ export const guardianSetAbi = [
   { type: "function", name: "threshold", stateMutability: "view", inputs: [], outputs: [{ type: "uint256" }] },
   { type: "function", name: "guardianCount", stateMutability: "view", inputs: [], outputs: [{ type: "uint256" }] },
 ] as const;
+
+/** The LP surface of MRVBridgeLiquidityVault (Robinhood Chain): deposits, withdrawals, share accounting. */
+export const lpVaultAbi = [
+  { type: "function", name: "deposit", stateMutability: "nonpayable", inputs: [{ name: "amount", type: "uint256" }], outputs: [] },
+  { type: "function", name: "requestWithdraw", stateMutability: "nonpayable", inputs: [{ name: "shares", type: "uint256" }], outputs: [{ name: "requestId", type: "uint256" }] },
+  { type: "function", name: "completeWithdraw", stateMutability: "nonpayable", inputs: [{ name: "requestId", type: "uint256" }], outputs: [] },
+  { type: "function", name: "cancelWithdraw", stateMutability: "nonpayable", inputs: [{ name: "requestId", type: "uint256" }], outputs: [] },
+  { type: "function", name: "ledger", stateMutability: "view", inputs: [], outputs: [{ name: "lp", type: "uint256" }, { name: "protocol", type: "uint256" }, { name: "queuedWithdrawals", type: "uint256" }, { name: "reserved", type: "uint256" }, { name: "balance", type: "uint256" }] },
+  { type: "function", name: "availableLiquidity", stateMutability: "view", inputs: [], outputs: [{ type: "uint256" }] },
+  { type: "function", name: "totalShares", stateMutability: "view", inputs: [], outputs: [{ type: "uint256" }] },
+  { type: "function", name: "lpInventory", stateMutability: "view", inputs: [], outputs: [{ type: "uint256" }] },
+  { type: "function", name: "sharesOf", stateMutability: "view", inputs: [{ name: "user", type: "address" }], outputs: [{ type: "uint256" }] },
+  { type: "function", name: "pendingWithdrawalSharesOf", stateMutability: "view", inputs: [{ name: "user", type: "address" }], outputs: [{ type: "uint256" }] },
+  { type: "function", name: "minDepositAmount", stateMutability: "view", inputs: [], outputs: [{ type: "uint256" }] },
+  { type: "function", name: "withdrawalCooldown", stateMutability: "view", inputs: [], outputs: [{ type: "uint256" }] },
+  { type: "function", name: "depositsPaused", stateMutability: "view", inputs: [], outputs: [{ type: "bool" }] },
+  { type: "function", name: "withdrawalsPaused", stateMutability: "view", inputs: [], outputs: [{ type: "bool" }] },
+  {
+    type: "function",
+    name: "withdrawalRequests",
+    stateMutability: "view",
+    inputs: [{ name: "requestId", type: "uint256" }],
+    outputs: [
+      { name: "owner", type: "address" },
+      { name: "shares", type: "uint256" },
+      { name: "mrvAmount", type: "uint256" },
+      { name: "requestTime", type: "uint256" },
+      { name: "unlockTime", type: "uint256" },
+      { name: "completed", type: "bool" },
+      { name: "cancelled", type: "bool" },
+    ],
+  },
+  {
+    type: "event",
+    name: "WithdrawalRequested",
+    inputs: [
+      { name: "user", type: "address", indexed: true },
+      { name: "requestId", type: "uint256", indexed: true },
+      { name: "shares", type: "uint256", indexed: false },
+      { name: "mrvAmount", type: "uint256", indexed: false },
+      { name: "unlockTime", type: "uint256", indexed: false },
+    ],
+  },
+  {
+    type: "event",
+    name: "InventoryReplenished",
+    inputs: [
+      { name: "from", type: "address", indexed: true },
+      { name: "lpAmount", type: "uint256", indexed: false },
+      { name: "protocolAmount", type: "uint256", indexed: false },
+    ],
+  },
+] as const;

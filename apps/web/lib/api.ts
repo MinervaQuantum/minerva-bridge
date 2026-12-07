@@ -44,6 +44,8 @@ export type Quote = {
 /** The relayer's fast lane as the indexer and relayer publish it. */
 export type PublicFastLane = {
   enabled: boolean;
+  /** False when only releases to Minerva take the fast lane (services from 2026-12-06). */
+  minervaOutbound?: boolean;
   maxAmountWei: string;
   maxExposureWei: string;
   minervaConfirmations: number;

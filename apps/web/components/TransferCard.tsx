@@ -13,8 +13,9 @@ import { minervaClient, useMinervaLedger, useRemoteLedger } from "@/lib/inventor
 import { useMinervaWallet } from "@/lib/minerva-wallet";
 import { useStoredTransfers, type StoredTransfer } from "@/lib/transfers";
 import { classifyRecipient, type RecipientFacts, type RecipientVerdict } from "@/lib/recipientGuard";
+import { referralDataSuffix, useReferral, withReferral } from "@/lib/referral";
 
-const DEADLINE_SECONDS = 2 * 60 * 60;
+const DEADLINE_SECONDS = 6 * 60 * 60;
 const MINERVA_GAS_RESERVE_WEI = 50_000_000_000_000_000n; // 0.05 MRV kept back for the lock transaction
 
 function MinervaMark({ size = 28 }: { size?: number }) {
@@ -59,6 +60,7 @@ export function TransferCard({ onTracked }: { onTracked: (id: string) => void })
   const connectedChainId = useChainId();
   const { switchChain } = useSwitchChain();
   const minerva = useMinervaWallet();
+  const { referrer, clear: clearReferral } = useReferral();
   const { add, update } = useStoredTransfers();
 
   const [bridgeConfig, setBridgeConfig] = useState<PublicBridgeConfig | null>(null);
@@ -109,9 +111,12 @@ export function TransferCard({ onTracked }: { onTracked: (id: string) => void })
   const fastMaxWei = BigInt((fastLane ? fastLane.maxAmountWei : LIVE_FAST_LANE.maxAmountWei) || "0");
   const fastConfirmations = toMinerva ? (fastLane?.remoteConfirmations ?? LIVE_FAST_LANE.remoteConfirmations) : (fastLane?.minervaConfirmations ?? LIVE_FAST_LANE.minervaConfirmations);
   const fastSeconds = published?.finality.fastSeconds ? (toMinerva ? published.finality.fastSeconds.inbound : published.finality.fastSeconds.outbound) : LIVE_FAST_LANE.estimateSeconds;
-  const fastLaneOpen = fastMaxWei > 0n;
+  // Full Minerva finality as the services report it; the build-time value only when they are down.
+  const minervaConfirmations = bridgeConfig?.finality.minervaConfirmations ?? LIVE_MINERVA.confirmations;
+  // The outbound lane closes on its own when its block count is not below full finality.
+  const fastLaneOpen = fastMaxWei > 0n && (toMinerva || (fastLane?.minervaOutbound ?? fastConfirmations < minervaConfirmations));
   const isFast = fastLaneOpen && amountOutWei > 0n && amountOutWei <= fastMaxWei;
-  const slowSeconds = toMinerva ? remote.expectedFinalitySeconds : LIVE_MINERVA.confirmations * LIVE_MINERVA.blockTimeSeconds;
+  const slowSeconds = toMinerva ? remote.expectedFinalitySeconds : minervaConfirmations * LIVE_MINERVA.blockTimeSeconds;
 
   const defaultRecipient = toMinerva ? minerva.address ?? "" : evmAddress ?? "";
   const recipient = recipientOverride ?? defaultRecipient;
@@ -300,10 +305,11 @@ export function TransferCard({ onTracked }: { onTracked: (id: string) => void })
       setBusy("wallet");
       const deadline = BigInt(Math.floor(Date.now() / 1000) + DEADLINE_SECONDS);
       const args = [recipient as `0x${string}`, amountWei, deadline] as const;
+      const dataSuffix = referralDataSuffix(referrer, [evmAddress, recipient]);
       // Dry-run the deposit first: a revert here costs nothing, the same revert after the wallet
       // confirmation costs gas and leaves a failed transaction behind.
       try {
-        await remoteClient.simulateContract({ address: remote.depositAdapter, abi: depositAdapterAbi, functionName: "bridgeToMinerva", args, account: evmAddress });
+        await remoteClient.simulateContract({ address: remote.depositAdapter, abi: depositAdapterAbi, functionName: "bridgeToMinerva", args, account: evmAddress, dataSuffix });
       } catch (error) {
         setMessage({ tone: "bad", text: explainRevert(error, `${remote.name} rejected the deposit`) });
         return;
@@ -314,6 +320,7 @@ export function TransferCard({ onTracked }: { onTracked: (id: string) => void })
         functionName: "bridgeToMinerva",
         args,
         chainId: remote.chainId,
+        dataSuffix,
       });
       setBusy("mining");
       const id = recordTransfer({ sourceTxHash: hash, sender: evmAddress, sourceExplorerUrl: `${remote.explorerUrl}/tx/${hash}`, destinationExplorerUrl: LIVE_MINERVA.explorerUrl });
@@ -339,7 +346,7 @@ export function TransferCard({ onTracked }: { onTracked: (id: string) => void })
     } finally {
       setBusy(null);
     }
-  }, [evmAddress, remoteClient, validation.ok, connectedChainId, remote, switchChain, needsApproval, writeContractAsync, amountWei, allowance, recipient, recordTransfer, update, isFast, fastSeconds]);
+  }, [evmAddress, remoteClient, validation.ok, connectedChainId, remote, switchChain, needsApproval, writeContractAsync, amountWei, allowance, recipient, recordTransfer, update, isFast, fastSeconds, referrer]);
 
   const lockOnMinerva = useCallback(async () => {
     if (!minerva.installed) {
@@ -356,7 +363,11 @@ export function TransferCard({ onTracked }: { onTracked: (id: string) => void })
       setBusy("wallet");
       await minerva.ensureChain(LIVE_MINERVA.chainId);
       const deadline = BigInt(Math.floor(Date.now() / 1000) + DEADLINE_SECONDS);
-      const data = encodeFunctionData({ abi: nativeBridgeVaultAbi, functionName: "lockNativeMRVTo", args: [BigInt(remote.chainId), recipient as `0x${string}`, deadline] });
+      const data = withReferral(
+        encodeFunctionData({ abi: nativeBridgeVaultAbi, functionName: "lockNativeMRVTo", args: [BigInt(remote.chainId), recipient as `0x${string}`, deadline] }),
+        referrer,
+        [minerva.address, recipient],
+      );
       const hash = await minerva.sendTransaction({ to: minervaVault, value: amountWei, data });
       setBusy("mining");
       const id = recordTransfer({ sourceTxHash: hash, sender: minerva.address, sourceExplorerUrl: `${LIVE_MINERVA.explorerUrl}/tx/${hash}`, destinationExplorerUrl: remote.explorerUrl });
@@ -382,7 +393,12 @@ export function TransferCard({ onTracked }: { onTracked: (id: string) => void })
     } finally {
       setBusy(null);
     }
-  }, [minerva, validation.ok, remote, recipient, minervaVault, amountWei, recordTransfer, update, isFast, fastSeconds]);
+  }, [minerva, validation.ok, remote, recipient, minervaVault, amountWei, recordTransfer, update, isFast, fastSeconds, referrer]);
+
+  // The referral shown is the one that will be sent: none for a self-referral.
+  const sender = toMinerva ? evmAddress : minerva.address;
+  const activeReferrer =
+    referrer && ![sender, recipient].some((a) => a && a.toLowerCase() === referrer.toLowerCase()) ? referrer : null;
 
   const sourceName = toMinerva ? remote.name : LIVE_MINERVA.name;
   const destinationName = toMinerva ? LIVE_MINERVA.name : remote.name;
@@ -507,7 +523,7 @@ export function TransferCard({ onTracked }: { onTracked: (id: string) => void })
             </>
           ) : (
             <>
-              about {Math.max(1, Math.round(slowSeconds / 60))} min <span className="dim bx-quote-extra">{toMinerva ? "· rollup finality" : `· ${LIVE_MINERVA.confirmations} Minerva blocks`}</span>
+              about {Math.max(1, Math.round(slowSeconds / 60))} min <span className="dim bx-quote-extra">{toMinerva ? "· rollup finality" : `· ${minervaConfirmations} Minerva blocks`}</span>
             </>
           )}
         </dd>
@@ -522,6 +538,14 @@ export function TransferCard({ onTracked }: { onTracked: (id: string) => void })
       </dl>
 
       {validation.msg ? <p className="br-note warn">{validation.msg}</p> : null}
+      {activeReferrer ? (
+        <p className="br-note">
+          Referred by <span className="mono">{truncate(activeReferrer, 6, 4)}</span>. Your fee is the same; the bridge pays the referrer from its own share.{" "}
+          <button type="button" className="br-link" onClick={clearReferral}>
+            Remove
+          </button>
+        </p>
+      ) : null}
       {message ? <p className={`br-note ${message.tone}`}>{message.text}</p> : null}
       {minerva.error && !toMinerva ? <p className="br-note bad">{minerva.error}</p> : null}
 

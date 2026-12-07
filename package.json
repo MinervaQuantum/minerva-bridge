@@ -42,6 +42,7 @@
     "indexer:dev": "pnpm --filter @minerva-bridge/bridge-indexer dev",
     "monitor:dev": "pnpm --filter @minerva-bridge/bridge-monitor dev",
     "epoch-finalizer:dev": "pnpm --filter @minerva-bridge/epoch-finalizer dev",
+    "lp-fee-share:dev": "pnpm --filter @minerva-bridge/lp-fee-share dev",
     "deploy:minerva-bridge": "node scripts/minerva/deploy-native-bridge.mjs",
     "guardians:robinhood-testnet": "BRIDGE_REMOTE_CHAIN=robinhood-testnet bash scripts/ethereum/set-remote-guardians.sh",
     "guardians:remote": "bash scripts/ethereum/set-remote-guardians.sh",

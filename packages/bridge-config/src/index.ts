@@ -472,10 +472,25 @@ export function fastLaneEnabled(config: BridgeConfig): boolean {
   return BigInt(config.fastLane.maxAmountWei) > 0n;
 }
 
-/** Whether a release of `amountWei` (the amount paid on the destination) fits under the fast-lane cap. */
-export function fastLaneEligible(config: BridgeConfig, amountWei: string | bigint): boolean {
+/**
+ * Whether the fast lane serves `direction`. A Minerva-outbound fast lane that waits as many blocks
+ * as full finality would release nothing earlier, so it counts as closed: operators close the
+ * outbound lane alone by setting BRIDGE_FAST_LANE_MINERVA_CONFIRMATIONS to MINERVA_CONFIRMATIONS
+ * or more (for example while one miner holds most of Minerva's hashrate).
+ */
+export function fastLaneOpen(config: BridgeConfig, direction: BridgeDirection | string): boolean {
+  if (!fastLaneEnabled(config)) return false;
+  return !isMinervaOutbound(direction) || config.fastLane.minervaConfirmations < config.confirmationsMinerva;
+}
+
+/**
+ * Whether a release of `amountWei` (the amount paid on the destination) fits under the fast-lane
+ * cap and, when `direction` is given, whether the fast lane serves that direction.
+ */
+export function fastLaneEligible(config: BridgeConfig, amountWei: string | bigint, direction?: BridgeDirection | string): boolean {
   const cap = BigInt(config.fastLane.maxAmountWei);
   const amount = typeof amountWei === "bigint" ? amountWei : BigInt(amountWei);
+  if (direction !== undefined && !fastLaneOpen(config, direction)) return false;
   return cap > 0n && amount > 0n && amount <= cap;
 }
 
@@ -503,13 +518,17 @@ export function fastLaneEstimateSeconds(config: BridgeConfig, direction: BridgeD
 export function describeFastLane(config: BridgeConfig) {
   return {
     enabled: fastLaneEnabled(config),
+    /** False when only the Robinhood/remote-to-Minerva direction takes the fast lane. */
+    minervaOutbound: fastLaneEnabled(config) && config.fastLane.minervaConfirmations < config.confirmationsMinerva,
     maxAmountWei: config.fastLane.maxAmountWei,
     maxExposureWei: config.fastLane.maxExposureWei,
     minervaConfirmations: config.fastLane.minervaConfirmations,
     remoteConfirmations: config.fastLane.remoteConfirmations,
-    rule: fastLaneEnabled(config)
-      ? `releases up to ${config.fastLane.maxAmountWei} wei go out after ${config.fastLane.minervaConfirmations} Minerva block(s) or ${config.fastLane.remoteConfirmations} remote block(s) (sequencer confirmation); larger releases wait for full finality`
-      : "disabled; every release waits for full finality",
+    rule: !fastLaneEnabled(config)
+      ? "disabled; every release waits for full finality"
+      : config.fastLane.minervaConfirmations >= config.confirmationsMinerva
+        ? `releases to Minerva up to ${config.fastLane.maxAmountWei} wei go out after ${config.fastLane.remoteConfirmations} remote block(s) (sequencer confirmation); releases from Minerva wait for ${config.confirmationsMinerva} Minerva confirmations`
+        : `releases up to ${config.fastLane.maxAmountWei} wei go out after ${config.fastLane.minervaConfirmations} Minerva block(s) or ${config.fastLane.remoteConfirmations} remote block(s) (sequencer confirmation); larger releases wait for full finality`,
   };
 }
 
@@ -784,7 +803,7 @@ export function quoteBridgeTransfer(params: {
   const liquidityBound = amountOut <= availableLiquidity;
   const capBound = BigInt(config.maxSingleReleaseMrvWei) === 0n || amountOut <= BigInt(config.maxSingleReleaseMrvWei);
   const outbound = isMinervaOutbound(params.direction);
-  const fast = fastLaneEligible(config, amountOut);
+  const fast = fastLaneEligible(config, amountOut, params.direction);
 
   return {
     direction: params.direction,

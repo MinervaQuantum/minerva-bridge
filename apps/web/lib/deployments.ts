@@ -27,7 +27,7 @@ export const LIVE_MINERVA = {
   nativeBridgeVault: minervaRecord.contracts.nativeBridgeVault as Hex,
   messageRegistry: ("messageRegistry" in minervaRecord.contracts ? minervaRecord.contracts.messageRegistry : minervaRecord.contracts.registry) as Hex,
   guardianVerifier: minervaRecord.contracts.guardianVerifier as Hex,
-  confirmations: Number(process.env.NEXT_PUBLIC_MINERVA_CONFIRMATIONS ?? (IS_MAINNET ? 12 : 6)),
+  confirmations: Number(process.env.NEXT_PUBLIC_MINERVA_CONFIRMATIONS ?? (IS_MAINNET ? 360 : 6)),
   blockTimeSeconds: 11,
   guardians: minervaRecord.guardians.length,
   threshold: minervaRecord.threshold,
@@ -68,6 +68,37 @@ export const LIVE_FAST_LANE = {
   /** Seconds from the source block to the release, either direction; the services report the live figure. */
   estimateSeconds: 15,
 } as const;
+
+type LpFeeShareRecord = { bps: number; payer: string; intervalSeconds: number; countsTransfersFrom: string; logsFromBlock: number; live: boolean };
+
+/**
+ * The LP fee share as recorded in the deployment record (`lpFeeShare`): the part of every bridge fee
+ * paid to liquidity providers, by whom and how often. Null where the pairing has no fee share.
+ */
+export const LP_FEE_SHARE = (() => {
+  const r = (remoteRecord as { lpFeeShare?: LpFeeShareRecord }).lpFeeShare;
+  if (!r) return null;
+  return {
+    bps: r.bps,
+    payer: r.payer as Hex,
+    intervalSeconds: r.intervalSeconds,
+    countsFrom: r.countsTransfersFrom,
+    logsFromBlock: BigInt(r.logsFromBlock),
+    live: r.live,
+  };
+})();
+
+type ReferralShareRecord = { bps: number; tag: string; countsTransfersFrom: string; minPayoutWei: string; linkBase: string };
+
+/**
+ * The referral share (`referralShare` in the deployment record): referrers earn `bps` of the fee on
+ * transfers sent through their link, paid weekly on Robinhood Chain. Null where there is none.
+ */
+export const REFERRAL_SHARE = (() => {
+  const r = (remoteRecord as { referralShare?: ReferralShareRecord }).referralShare;
+  if (!r) return null;
+  return { bps: r.bps, tag: r.tag, countsFrom: r.countsTransfersFrom, minPayoutWei: BigInt(r.minPayoutWei), linkBase: r.linkBase };
+})();
 
 /** The MRV token everyone else means: the ERC-20 on Robinhood Chain mainnet. Bridged by the mainnet pairing. */
 export const MAINNET_MRV = {

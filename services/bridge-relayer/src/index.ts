@@ -176,7 +176,7 @@ export function refreshFinality(
   // cap and the exposure budget bound what a reorg below the source block could cost.
   const fastAdmitted =
     !fullyFinal &&
-    fastLaneEligible(bridgeConfig, record.amount) &&
+    fastLaneEligible(bridgeConfig, record.amount, record.direction) &&
     confirmations >= fastLaneConfirmations(bridgeConfig, record.direction) &&
     (fastLaneBudgetWei === undefined || BigInt(record.amount) <= fastLaneBudgetWei);
 

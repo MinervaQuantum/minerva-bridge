@@ -21,12 +21,10 @@ const navItems: Array<{ section: Section | "transfers"; href: string; label: str
 ];
 
 const secondaryItems: Array<{ section: Section; href: string; label: string }> = [
-  { section: "rewards", href: "/rewards", label: "Rewards" },
   { section: "history", href: "/history", label: "How a transfer completes" },
   { section: "admin", href: "/admin", label: "Admin" },
 ];
 
-const bars = [34, 44, 36, 58, 61, 48, 69, 72, 52, 47, 63, 81, 76, 66, 54, 49, 42, 38];
 const utilizationBps = 2500;
 const bridgeTimeline = [
   "Created",
@@ -136,78 +134,6 @@ function BridgeView() {
   );
 }
 
-function LiquidityView() {
-  return (
-    <div className="split">
-      <section className="card">
-        <h2>Liquidity Vault</h2>
-        <form className="form">
-          <div className="field">
-            <label htmlFor="deposit">Deposit ERC-20 MRV</label>
-            <input className="control" id="deposit" placeholder="25000 MRV" />
-          </div>
-          <div className="button-row">
-            <button className="button primary" type="button"><WalletCards size={18} />Deposit</button>
-            <button className="button" type="button"><Clock3 size={18} />Request withdrawal</button>
-            <button className="button" type="button">Complete</button>
-            <button className="button" type="button">Cancel</button>
-          </div>
-          <p className="muted">
-            A withdrawal burns your shares when you request it and locks the MRV amount at that moment, so later losses or
-            gains do not change it. It completes after the {days(DEFAULT_WITHDRAWAL_COOLDOWN_SECONDS)} cooldown once
-            uncommitted inventory covers it; cancelling restores the shares.
-          </p>
-        </form>
-      </section>
-      <section className="card">
-        <h2>LP Position</h2>
-        <div className="rows">
-          <div className="row"><span>Deposited MRV</span><strong>0</strong></div>
-          <div className="row"><span>Active shares</span><strong>0</strong></div>
-          <div className="row"><span>Pending withdrawal</span><strong>0</strong></div>
-          <div className="row"><span>Available withdrawal liquidity</span><strong>—</strong></div>
-        </div>
-        <h2>Vault Ledger</h2>
-        <p className="muted">Vault balance always equals LP inventory + protocol inventory + queued withdrawals; releases draw protocol inventory first.</p>
-        <div className="rows">
-          <div className="row"><span>LP inventory</span><strong>—</strong></div>
-          <div className="row"><span>Protocol inventory</span><strong>—</strong></div>
-          <div className="row"><span>Queued withdrawals</span><strong>—</strong></div>
-          <div className="row"><span>Reserved for in-flight messages</span><strong>—</strong></div>
-        </div>
-      </section>
-    </div>
-  );
-}
-
-function RewardsView() {
-  return (
-    <div className="split">
-      <section className="card">
-        <h2>ETH Epoch Rewards</h2>
-        <p className="muted">
-          ETH rewards are split per {days(DEFAULT_EPOCH_LENGTH_SECONDS)} epoch by time-weighted share: what you held, for
-          how long. Joining late earns less, leaving early earns less, and an epoch with no depositors rolls its ETH into
-          the next one. The preview is exactly what claim pays.
-        </p>
-        <div className="bars">
-          {bars.map((height, index) => <span key={index} style={{ height: `${height}%` }} />)}
-        </div>
-      </section>
-      <section className="card">
-        <h2>Claim</h2>
-        <div className="rows">
-          <div className="row"><span>Current epoch</span><strong>#1</strong></div>
-          <div className="row"><span>Distributable this epoch</span><strong>0 ETH</strong></div>
-          <div className="row"><span>Your share-seconds</span><strong>0</strong></div>
-          <div className="row"><span>Claimable (preview = claim)</span><strong>0 ETH</strong></div>
-        </div>
-        <button className="button primary" type="button"><Banknote size={18} />Claim ETH</button>
-      </section>
-    </div>
-  );
-}
-
 function HistoryView() {
   return (
     <section className="card">
@@ -287,8 +213,6 @@ function AdminView() {
 }
 
 function ActiveView({ active }: { active: Section }) {
-  if (active === "liquidity") return <LiquidityView />;
-  if (active === "rewards") return <RewardsView />;
   if (active === "history") return <HistoryView />;
   if (active === "status") return <StatusView />;
   if (active === "admin") return <AdminView />;

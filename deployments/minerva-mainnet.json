@@ -36,9 +36,16 @@
       "enabledOn": "2026-12-04",
       "maxAmountMrv": "1000",
       "maxExposureMrv": "5000",
-      "minervaConfirmations": 3,
+      "minervaConfirmations": 360,
       "remoteConfirmations": 1,
-      "note": "relayer env BRIDGE_FAST_LANE_*; releases above the cap wait for full finality"
+      "minervaOutboundClosedOn": "2026-12-06",
+      "note": "relayer env BRIDGE_FAST_LANE_*; releases above the cap wait for full finality. Minerva-to-Robinhood fast lane closed (its 360 blocks equal full finality) while one miner holds most of Minerva's hashrate; Robinhood-to-Minerva keeps the fast lane"
+    },
+    "minervaConfirmations": {
+      "value": 360,
+      "since": "2026-12-06",
+      "previous": 12,
+      "reason": "one mining address produced about 92% of mainnet blocks; 360 blocks (about an hour) leaves time to see a deep reorg and pause before a release"
     }
   },
   "note": "Mainnet pairing with Robinhood Chain (4663). The three bridge contracts are genesis allocations, not runtime deployments; the vault's native liquidity is the 994,141,665 MRV bridge reserve of docs/05-supply-statement.md."
