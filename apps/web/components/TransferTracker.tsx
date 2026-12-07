@@ -166,7 +166,7 @@ export function TransferTracker({ transfer, live, embedded = false }: { transfer
       <div className="br-actions">
         {trackingLink ? <CopyButton value={trackingLink} label="Copy tracking link" /> : null}
         {transfer.messageHash ? <CopyButton value={transfer.messageHash} label={`Message hash ${truncate(transfer.messageHash, 6, 4)}`} /> : null}
-        {!live.relayerReachable ? <span className="br-step-detail">Relayer unreachable from this page; statuses may lag.</span> : null}
+        {!live.relayerReachable ? <span className="br-step-detail">Can&apos;t reach the relayer right now, so this status may be behind.</span> : null}
       </div>
     </section>
   );
@@ -180,14 +180,14 @@ export function EmptyTracker() {
       </h2>
       <ol className="br-steps">
         {[
-          ["You deposit or lock MRV", "One transaction on the source chain. The amount goes into escrow; nothing is minted anywhere."],
+          ["You send", "One transaction. The bridge holds your MRV until the other side pays out."],
           [
-            "The source chain confirms",
-            `${BigInt(LIVE_FAST_LANE.maxAmountWei) > 0n ? `Up to ${toMrv(BigInt(LIVE_FAST_LANE.maxAmountWei))} MRV${LIVE_FAST_LANE.minervaConfirmations < LIVE_MINERVA.confirmations ? "" : ` sent to Minerva`} takes the instant lane: released as soon as the source transaction is in a block, about ${LIVE_FAST_LANE.estimateSeconds} seconds, and re-checked right before paying. Larger transfers wait` : "Every transfer waits"} for full finality: ${LIVE_REMOTE.name}'s finalized tag, about ${Math.round(LIVE_REMOTE.expectedFinalitySeconds / 60)} minutes; ${LIVE_MINERVA.confirmations} Minerva blocks, about ${Math.max(1, Math.round((LIVE_MINERVA.confirmations * LIVE_MINERVA.blockTimeSeconds) / 60))} minute${LIVE_MINERVA.confirmations * LIVE_MINERVA.blockTimeSeconds >= 90 ? "s" : ""}.`,
+            "The block is confirmed",
+            `${BigInt(LIVE_FAST_LANE.maxAmountWei) > 0n ? `Up to ${toMrv(BigInt(LIVE_FAST_LANE.maxAmountWei))} MRV${LIVE_FAST_LANE.minervaConfirmations < LIVE_MINERVA.confirmations ? "" : ` to Minerva`} goes through in about ${LIVE_FAST_LANE.estimateSeconds} seconds. Larger amounts wait` : "Transfers wait"} until the block is final: about ${Math.round(LIVE_REMOTE.expectedFinalitySeconds / 60)} minutes on ${LIVE_REMOTE.name}, about ${Math.max(1, Math.round((LIVE_MINERVA.confirmations * LIVE_MINERVA.blockTimeSeconds) / 60))} minutes on Minerva.`,
           ],
-          ["Guardians sign", "Two of three guardians attest the message. A relayer alone cannot move funds."],
-          ["The destination pays you", "From inventory the vault already holds, minus the 0.30% fee."],
-          ["The source settles", "Your escrow becomes vault inventory. If a transfer cannot complete, guardians attest a cancellation and the escrow is refunded."],
+          ["Guardians sign", `${LIVE_MINERVA.threshold} of ${LIVE_MINERVA.guardians} guardians approve the payout.`],
+          ["You're paid", `The bridge pays you from the MRV it holds on the other chain, minus the 0.3% fee.`],
+          ["Done", "If a transfer can't complete, the guardians cancel it and you get your MRV back."],
         ].map(([label, detail], index, all) => (
           <li key={label} className="br-step">
             <div className="br-step-rail">
@@ -201,7 +201,7 @@ export function EmptyTracker() {
           </li>
         ))}
       </ol>
-      <p className="br-step-detail">Your transfers from this browser appear here while they run, and stay listed below.</p>
+      <p className="br-step-detail">Your transfers show up here while they run.</p>
     </section>
   );
 }

@@ -56,23 +56,20 @@ export function StatsExperience() {
       <TopNav />
       <main className="br-wrap br-main">
         <div className="br-intro">
-          <p className="br-eyebrow">Stats · Minerva ↔ {remote.name}</p>
+          <p className="br-eyebrow">Stats</p>
           <h1 className="br-h1">Bridge in numbers</h1>
-          <p className="br-lede">
-            Completed transfers, the fees they paid, and what went back to liquidity providers and referrers. Read from the relayer&apos;s records and the
-            vault on {remote.name}, refreshed every minute.
-          </p>
+          <p className="br-lede">Every completed transfer, what it cost, and where the fees went. Updated every minute.</p>
         </div>
 
-        {error && !s ? <p className="br-note warn">The stats service did not answer: {error}</p> : null}
+        {error && !s ? <p className="br-note warn">Stats are unavailable right now. Try again in a minute.</p> : null}
 
         <section className="lq-stats" aria-label="Totals">
-          <Stat k="Completed transfers" v={s ? s.transfers.count.toLocaleString("en-US") : "—"} />
+          <Stat k="Transfers" v={s ? s.transfers.count.toLocaleString("en-US") : "—"} />
           <Stat k="MRV bridged" v={mrv(s?.transfers.volumeWei)} />
-          <Stat k="Fees paid by users" v={mrv(s?.transfers.feesWei, 4)} />
+          <Stat k="Fees" v={mrv(s?.transfers.feesWei, 4)} />
           <Stat k="Paid to LPs" v={mrv(s?.lpShare.paidTotalWei, 4)} />
           <Stat k="Paid to referrers" v={s?.referral ? mrv(s.referral.paidTotalWei, 4) : "—"} />
-          <Stat k="LP money in the vault" v={mrv(s?.vault.lpInventoryWei)} />
+          <Stat k="Pool size" v={mrv(s?.vault.lpInventoryWei)} />
         </section>
 
         <section className="bx-card lq-card" aria-labelledby="st-weeks">
@@ -85,7 +82,7 @@ export function StatsExperience() {
           ) : (
             <p className="dim">Loading…</p>
           )}
-          <p className="dim">Weeks end on Thursday 00:00 UTC, when the weekly payouts run.</p>
+          <p className="dim">Weeks end Thursday 00:00 UTC, when payouts go out.</p>
         </section>
 
         <div className="lq-grid">
@@ -96,21 +93,21 @@ export function StatsExperience() {
               <dd className="mono">{out ? `${out.count} · ${toMrv(out.volumeWei, 2)} MRV` : "—"}</dd>
               <dt>{remote.name} → Minerva</dt>
               <dd className="mono">{inn ? `${inn.count} · ${toMrv(inn.volumeWei, 2)} MRV` : "—"}</dd>
-              <dt>Fees, Minerva side</dt>
+              <dt>Fees on Minerva</dt>
               <dd className="mono">{mrv(out?.feesWei, 4)}</dd>
-              <dt>Fees, {remote.name} side</dt>
+              <dt>Fees on {remote.name}</dt>
               <dd className="mono">{mrv(inn?.feesWei, 4)}</dd>
             </dl>
           </section>
 
           <section className="bx-card lq-card" aria-labelledby="st-vault">
-            <h2 id="st-vault" className="lq-h">Vault on {remote.name}</h2>
+            <h2 id="st-vault" className="lq-h">Pool on {remote.name}</h2>
             <dl className="lq-rows">
-              <dt>LP money</dt>
+              <dt>From LPs</dt>
               <dd className="mono">{mrv(s?.vault.lpInventoryWei)}</dd>
-              <dt>Protocol money</dt>
+              <dt>Bridge&apos;s own</dt>
               <dd className="mono">{mrv(s?.vault.protocolInventoryWei)}</dd>
-              <dt>Free to pay transfers</dt>
+              <dt>Available now</dt>
               <dd className="mono">{mrv(s?.vault.availableWei)}</dd>
               <dt>Value of one share</dt>
               <dd className="mono">{s ? `${toMrv(s.vault.shareValueWei, 6)} MRV` : "—"}</dd>
@@ -120,11 +117,11 @@ export function StatsExperience() {
 
         <div className="lq-grid">
           <section className="bx-card lq-card" aria-labelledby="st-lp">
-            <h2 id="st-lp" className="lq-h">Fee share to LPs</h2>
+            <h2 id="st-lp" className="lq-h">Paid to LPs</h2>
             <p>
-              {s ? `${s.lpShare.bps / 100} %` : "Half"} of every fee goes to liquidity providers each week. Next payout{" "}
-              {s ? new Date(s.lpShare.nextPayoutAt).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" }) + " UTC" : "—"}.
-              Waiting to be paid: {mrv(s?.lpShare.owedWei, 4)}.
+              {s && s.lpShare.bps !== 5000 ? `${s.lpShare.bps / 100}%` : "Half"} of every fee goes to LPs. Next payout{" "}
+              {s ? new Date(s.lpShare.nextPayoutAt).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" }) + " UTC" : "—"}, with{" "}
+              {mrv(s?.lpShare.owedWei, 4)} so far.
             </p>
             {s && s.lpShare.payouts.length ? (
               <ul className="lq-requests" aria-label="LP payouts">
@@ -158,12 +155,12 @@ export function StatsExperience() {
                 <dt>Referred transfers</dt>
                 <dd className="mono">{s.referral.referredTransfers}</dd>
                 <dt>Share of the fee</dt>
-                <dd className="mono">{s.referral.bps / 100} %</dd>
+                <dd className="mono">{s.referral.bps / 100}%</dd>
                 <dt>Waiting to be paid</dt>
                 <dd className="mono">{mrv(s.referral.owedWei, 4)}</dd>
               </dl>
             ) : (
-              <p className="dim">{s ? "No referral program on this pairing." : "Loading…"}</p>
+              <p className="dim">{s ? "No referrals on this network." : "Loading…"}</p>
             )}
             <Link className="br-link" href="/refer">
               Get your referral link

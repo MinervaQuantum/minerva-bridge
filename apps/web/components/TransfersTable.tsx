@@ -18,7 +18,7 @@ export function statusView(record: RelayerMessage | undefined, transfer?: Stored
     case "ReadyToSubmit":
       return { label: "Guardians signing", tone: "warn" };
     case "PendingLiquidity":
-      return { label: "Waiting for inventory", tone: "warn" };
+      return { label: "Waiting for liquidity", tone: "warn" };
     case "Locked":
     case "Observed":
     case "WaitingFinality":

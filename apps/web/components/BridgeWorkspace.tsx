@@ -17,6 +17,8 @@ const navItems: Array<{ section: Section | "transfers"; href: string; label: str
   { section: "bridge", href: "/", label: "Bridge" },
   { section: "transfers", href: "/transfers", label: "Transfers" },
   { section: "liquidity", href: "/liquidity", label: "Liquidity" },
+  { section: "transfers", href: "/stats", label: "Stats" },
+  { section: "transfers", href: "/refer", label: "Refer" },
   { section: "status", href: "/status", label: "Status" },
 ];
 
@@ -41,14 +43,14 @@ const bridgeTimeline = [
 const bridgeFailureStates: Array<{ status: string; meaning: string }> = [
   {
     status: "Expired",
-    meaning: `Destination refused the release after the deadline plus the ${DEFAULT_EXPIRY_MARGIN_SECONDS / 60}-minute margin; the source lock stays until guardians attest a cancellation.`,
+    meaning: `The payout missed its deadline by more than ${DEFAULT_EXPIRY_MARGIN_SECONDS / 60} minutes. Your MRV stays locked until the guardians cancel the transfer.`,
   },
   {
     status: "Cancelled",
-    meaning: "Guardians attested that the message will never execute; the refund is now available on the source chain.",
+    meaning: "The guardians confirmed the transfer will never complete. You can now get your MRV back.",
   },
-  { status: "Refundable", meaning: "Cancellation recorded on the source vault; the sender can claim the refund." },
-  { status: "Refunded", meaning: "Refund paid from the source vault's escrow." },
+  { status: "Refundable", meaning: "The cancellation is recorded. The sender can claim the refund." },
+  { status: "Refunded", meaning: "The MRV is back with the sender." },
 ];
 
 const days = (seconds: number) => `${Math.round(seconds / 86400)} days`;
@@ -126,7 +128,7 @@ function BridgeView() {
           <div className="row"><span>Remote MRV available</span><strong>read from the vault on the bridge page</strong></div>
           <div className="row"><span>Reserved for in-flight messages</span><strong>read from the vault ledger</strong></div>
           
-          <div className="row"><span className="risk">Insufficient liquidity</span><strong>Release waits; after the deadline it expires and guardians attest a cancellation before any refund</strong></div>
+          <div className="row"><span className="risk">Insufficient liquidity</span><strong>The payout waits. After the deadline the guardians cancel it and the sender is refunded</strong></div>
           <div className="row"><span>Native asset ID</span><strong className="mono">{NATIVE_MRV_ASSET_ID.slice(0, 10)}...</strong></div>
         </div>
       </section>
@@ -137,7 +139,7 @@ function BridgeView() {
 function HistoryView() {
   return (
     <section className="card">
-      <h2>Status Timeline</h2>
+      <h2>Steps</h2>
       <div className="rows">
         {bridgeTimeline.map((status, index) => (
           <div className="row" key={status}>
@@ -146,7 +148,7 @@ function HistoryView() {
           </div>
         ))}
       </div>
-      <h2>If It Does Not Complete</h2>
+      <h2>If it doesn&apos;t complete</h2>
       <div className="rows">
         {bridgeFailureStates.map((state) => (
           <div className="row" key={state.status}>
@@ -154,7 +156,7 @@ function HistoryView() {
             <strong>{state.meaning}</strong>
           </div>
         ))}
-        <div className="row"><span className="muted">No timer refunds</span><strong>A refund never races a release: the source vault refunds only after a guardian-attested cancellation.</strong></div>
+        <div className="row"><span className="muted">No timer refunds</span><strong>Refunds only happen after a guardian-attested cancellation, so a refund can never race a payout.</strong></div>
       </div>
     </section>
   );
@@ -164,21 +166,27 @@ function StatusView() {
   return (
     <div className="split">
       <section className="card">
-        <h2>Bridge Status</h2>
+        <h2>Status</h2>
         <div className="rows">
-          <div className="row"><span>Bridge</span><strong>Live on {LIVE_MINERVA.name} {LIVE_MINERVA.chainId} and {LIVE_REMOTE.name} {LIVE_REMOTE.chainId}{LIVE_REMOTE.testnet ? ", test tokens only" : ""}</strong></div>
-          <div className="row"><span>Relayer</span><strong>Status read live on the bridge page</strong></div>
-          <div className="row"><span>Guardian mode</span><strong>Threshold, {LIVE_MINERVA.threshold} of {LIVE_MINERVA.guardians} on both chains (ML-DSA-65 on Minerva)</strong></div>
-          <div className="row"><span>Paused states</span><strong>None</strong></div>
-          <div className="row"><span>Reorg safety</span><strong>Finality wait required</strong></div>
-          <div className="row"><span>Release deadline</span><strong>Refused once passed; Expired after +{DEFAULT_EXPIRY_MARGIN_SECONDS / 60} min</strong></div>
-          <div className="row"><span>Cancellation</span><strong>Guardian-attested (MINERVA_BRIDGE_CANCEL_V1)</strong></div>
-          <div className="row"><span>Settlement</span><strong>Guardian-attested executed hash moves escrow to inventories</strong></div>
+          <div className="row"><span>Bridge</span><strong>Live on {LIVE_MINERVA.name} and {LIVE_REMOTE.name}{LIVE_REMOTE.testnet ? " (test tokens)" : ""}</strong></div>
+          <div className="row"><span>Relayer</span><strong>Shown live on the <Link href="/">bridge page</Link></strong></div>
+          <div className="row"><span>Guardians</span><strong>{LIVE_MINERVA.threshold} of {LIVE_MINERVA.guardians} sign every payout, on both chains</strong></div>
+          <div className="row"><span>Paused</span><strong>Nothing</strong></div>
+          <div className="row"><span>Reorgs</span><strong>Payouts wait for final blocks</strong></div>
+          <div className="row"><span>Deadline</span><strong>Marked Expired after +{DEFAULT_EXPIRY_MARGIN_SECONDS / 60} min, then refunded</strong></div>
+          <div className="row"><span>Refunds</span><strong>After the guardians cancel a transfer</strong></div>
         </div>
+        <p className="muted" style={{ marginTop: 16 }}>
+          <Link href="/history">How a transfer completes</Link>
+        </p>
       </section>
       <section className="card">
-        <h2>Developer Diagnostics</h2>
+        <h2>For developers</h2>
         <div className="rows">
+          <div className="row"><span>Guardian signatures</span><strong>ML-DSA-65 on {LIVE_MINERVA.name}, secp256k1 on {LIVE_REMOTE.name}</strong></div>
+          <div className="row"><span>Cancellation domain</span><strong className="mono">MINERVA_BRIDGE_CANCEL_V1</strong></div>
+          <div className="row"><span>Settlement</span><strong>An attested executed hash moves the escrow into the vault inventories</strong></div>
+          <div className="row"><span>Chain IDs</span><strong className="mono">{LIVE_MINERVA.chainId} · {LIVE_REMOTE.chainId}</strong></div>
           <div className="row"><span>Minerva vault</span><strong className="mono">{LIVE_MINERVA.nativeBridgeVault}</strong></div>
           <div className="row"><span>{LIVE_REMOTE.name} vault</span><strong className="mono">{LIVE_REMOTE.liquidityVault}</strong></div>
           <div className="row"><span>Deposit adapter</span><strong className="mono">{LIVE_REMOTE.depositAdapter}</strong></div>
@@ -225,10 +233,10 @@ export function BridgeWorkspace({ active = "bridge" }: { active?: Section }) {
       <Header active={active} />
       <main className="br-wrap ws-main">
         <div className="br-intro">
-          <p className="br-eyebrow">Liquidity-backed · no wrapped MRV</p>
+          <p className="br-eyebrow">{active === "admin" ? "Admin" : "Status"}</p>
           <h1 className="br-h1">{TITLES[active]}</h1>
           <p className="br-lede">
-            Lock native MRV on Minerva or deposit ERC-20 MRV on Robinhood Chain; the relayer waits for finality (the finalized tag on Orbit chains, {LIVE_MINERVA.confirmations} Minerva blocks) and guardians attest every release and cancellation.
+            The bridge waits until each block is final, and {LIVE_MINERVA.threshold} of {LIVE_MINERVA.guardians} guardians sign every payout and every refund.
           </p>
         </div>
         <ActiveView active={active} />
@@ -241,7 +249,7 @@ const TITLES: Record<Section, string> = {
   bridge: "Bridge MRV",
   liquidity: "Liquidity vault",
   rewards: "Epoch rewards",
-  history: "How a transfer completes, and how it fails safely",
+  history: "How a transfer completes",
   status: "Bridge status",
   admin: "Admin controls",
 };

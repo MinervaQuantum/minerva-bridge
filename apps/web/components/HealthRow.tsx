@@ -55,15 +55,15 @@ export function HealthRow({ compact = false }: { compact?: boolean }) {
   const sameSet = minerva && remote?.threshold !== null && remote?.threshold !== undefined ? minerva.threshold === remote.threshold && minerva.guardians === remote.guardians : null;
 
   if (compact) {
-    const relayerLabel = relayer.status ? (relayer.status.ok ? "Relayer online" : "Relayer degraded") : relayer.seenAt ? "Relayer unreachable" : "Relayer …";
+    const relayerLabel = relayer.status ? (relayer.status.ok ? "Relayer online" : "Relayer degraded") : relayer.seenAt ? "Relayer unreachable" : "Relayer: checking";
     return (
       <p aria-label="Bridge health" className="bx-health">
         <span className={`br-status ${relayer.status ? (relayer.status.ok ? "ok" : "warn") : "muted"}`}>{relayerLabel}</span>
         <span>
-          Minerva inventory <span className="mono">{minerva ? toMrv(minerva.lp + minerva.protocol, 0) : "—"}</span> MRV
+          On Minerva <span className="mono">{minerva ? toMrv(minerva.lp + minerva.protocol, 0) : "—"}</span> MRV
         </span>
         <span>
-          {LIVE_REMOTE.name} inventory <span className="mono">{remote ? toMrv(remote.lp + remote.protocol, 0) : "—"}</span> MRV
+          On {LIVE_REMOTE.name} <span className="mono">{remote ? toMrv(remote.lp + remote.protocol, 0) : "—"}</span> MRV
         </span>
         <span>Guardians {guardianValue}</span>
       </p>
@@ -73,20 +73,20 @@ export function HealthRow({ compact = false }: { compact?: boolean }) {
   return (
     <section aria-label="Bridge health" className="br-tiles">
       <Tile
-        label="Minerva vault inventory"
+        label="MRV on Minerva"
         value={minerva ? `${toMrv(minerva.lp + minerva.protocol)} MRV` : "—"}
-        sub={minerva ? `+ ${toMrv(minerva.escrow)} MRV in refund escrow · daily cap used ${pct(minerva.dailyReleased, minerva.dailyCap)}` : "reading the vault…"}
+        sub={minerva ? `${toMrv(minerva.escrow)} MRV in transfers · ${pct(minerva.dailyReleased, minerva.dailyCap)} of today's limit used` : "Loading"}
       />
       <Tile
-        label={`${LIVE_REMOTE.name} vault inventory`}
+        label={`MRV on ${LIVE_REMOTE.name}`}
         value={remote ? `${toMrv(remote.lp + remote.protocol)} MRV` : "—"}
-        sub={remote ? `${toMrv(remote.queuedWithdrawals)} MRV queued withdrawals · daily cap used ${pct(remote.dailyReleased, remote.dailyCap)}` : "reading the vault…"}
+        sub={remote ? `${toMrv(remote.queuedWithdrawals)} MRV waiting to be withdrawn · ${pct(remote.dailyReleased, remote.dailyCap)} of today's limit used` : "Loading"}
       />
-      <Tile label="Guardians" value={guardianValue} sub={sameSet === null ? "threshold read on-chain" : sameSet ? "same set on both chains" : "sets differ between chains"} />
+      <Tile label="Guardians" value={guardianValue} sub={sameSet === null ? "Loading" : sameSet ? "Same guardians on both chains" : "Different guardians on each chain"} />
       <Tile
         label="Relayer"
         value={relayer.status ? (relayer.status.ok ? "Online" : "Degraded") : relayer.seenAt ? "Unreachable" : "—"}
-        sub={relayer.status ? `${relayer.status.pendingMessages ?? 0} pending · ${relayer.status.mode ?? ""} mode · seen ${ago(relayer.seenAt)}` : `last seen ${ago(relayer.seenAt)}`}
+        sub={relayer.status ? `${relayer.status.pendingMessages ?? 0} in progress · checked ${ago(relayer.seenAt)}` : relayer.seenAt ? `Last seen ${ago(relayer.seenAt)}` : "Checking"}
       />
     </section>
   );

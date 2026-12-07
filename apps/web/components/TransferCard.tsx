@@ -238,14 +238,14 @@ export function TransferCard({ onTracked }: { onTracked: (id: string) => void })
   const validation = useMemo(() => {
     if (amountWei <= 0n) return { ok: false, msg: "" };
     if (amountOutWei < minWei) {
-      return { ok: false, msg: `The minimum is ${toMrv(minWei)} MRV after the ${(feeBps / 100).toFixed(2)}% fee: send at least ${toMrv(minSendWei, 6)} MRV.` };
+      return { ok: false, msg: `Send at least ${toMrv(minSendWei, 6)} MRV. The minimum is ${toMrv(minWei)} MRV after the fee.` };
     }
     if (amountWei > maxWei) return { ok: false, msg: `The maximum per transfer is ${toMrv(maxWei)} MRV.` };
     if (sourceBalance !== null && amountWei > sourceBalance) return { ok: false, msg: "That is more than the connected wallet holds." };
     if (destinationInventory !== null && amountOutWei > destinationInventory) {
-      return { ok: false, msg: `${toMinerva ? "Minerva" : remote.name} holds ${toMrv(destinationInventory)} MRV of inventory; the release would exceed it.` };
+      return { ok: false, msg: `The bridge only has ${toMrv(destinationInventory)} MRV on ${toMinerva ? "Minerva" : remote.name} right now. Try a smaller amount.` };
     }
-    if (!recipient) return { ok: false, msg: toMinerva ? "Connect Minerva Wallet or enter a Minerva address to receive." : `Connect a ${remote.name} wallet or enter an address to receive.` };
+    if (!recipient) return { ok: false, msg: toMinerva ? "Connect Minerva Wallet, or enter the Minerva address to send to." : `Connect a ${remote.name} wallet, or enter the address to send to.` };
     if (!isEvmAddress(recipient)) return { ok: false, msg: "The recipient is not a valid address." };
     if (recipientVerdict === "checking") return { ok: false, msg: "Checking the recipient on both chains…" };
     if (recipientVerdict && recipientVerdict.status === "block") return { ok: false, msg: recipientVerdict.reason };
@@ -299,7 +299,7 @@ export function TransferCard({ onTracked }: { onTracked: (id: string) => void })
         setBusy("mining");
         await remoteClient.waitForTransactionReceipt({ hash });
         await allowance.refetch();
-        setMessage({ tone: "muted", text: "Approval confirmed. Send the deposit when you are ready." });
+        setMessage({ tone: "muted", text: "Approved. Now send the deposit." });
         return;
       }
       setBusy("wallet");
@@ -328,7 +328,7 @@ export function TransferCard({ onTracked }: { onTracked: (id: string) => void })
       const logs = parseEventLogs({ abi: depositAdapterAbi, logs: receipt.logs, eventName: "MRVBridgeDeposit" });
       const log = logs.find((entry) => entry.transactionHash === hash) ?? logs[0];
       if (receipt.status !== "success" || !log) {
-        const failure = `The deposit transaction reverted on ${remote.name} in block ${receipt.blockNumber.toLocaleString()}. Nothing was escrowed; only gas was spent.`;
+        const failure = `The deposit failed on ${remote.name} (block ${receipt.blockNumber.toLocaleString()}). Your MRV didn't move. Only the gas was spent.`;
         update(id, { sourceBlockNumber: Number(receipt.blockNumber), failure });
         setMessage({ tone: "bad", text: failure });
         return;
@@ -338,15 +338,15 @@ export function TransferCard({ onTracked }: { onTracked: (id: string) => void })
       setMessage({
         tone: "ok",
         text: isFast
-          ? `Deposit confirmed in block ${receipt.blockNumber.toLocaleString()}. The relayer releases on Minerva within about ${fastSeconds} seconds; nothing more is needed from you.`
-          : `Deposit confirmed in block ${receipt.blockNumber.toLocaleString()}. The release on Minerva follows finality; nothing more is needed from you.`,
+          ? `Deposit confirmed. Your MRV arrives on Minerva in about ${fastSeconds} seconds.`
+          : `Deposit confirmed. Your MRV arrives on Minerva once ${remote.name} finalizes the block, in about ${Math.max(1, Math.round(slowSeconds / 60))} minutes.`,
       });
     } catch (error) {
       setMessage({ tone: "bad", text: error instanceof Error ? shortError(error.message) : "The wallet did not complete the transaction." });
     } finally {
       setBusy(null);
     }
-  }, [evmAddress, remoteClient, validation.ok, connectedChainId, remote, switchChain, needsApproval, writeContractAsync, amountWei, allowance, recipient, recordTransfer, update, isFast, fastSeconds, referrer]);
+  }, [evmAddress, remoteClient, validation.ok, connectedChainId, remote, switchChain, needsApproval, writeContractAsync, amountWei, allowance, recipient, recordTransfer, update, isFast, fastSeconds, referrer, slowSeconds, minervaConfirmations]);
 
   const lockOnMinerva = useCallback(async () => {
     if (!minerva.installed) {
@@ -375,7 +375,7 @@ export function TransferCard({ onTracked }: { onTracked: (id: string) => void })
       const logs = parseEventLogs({ abi: nativeBridgeVaultAbi, logs: receipt.logs, eventName: "NativeMRVLocked" });
       const log = logs.find((entry) => entry.transactionHash === hash) ?? logs[0];
       if (receipt.status !== "success" || !log) {
-        const failure = `The lock transaction reverted on Minerva in block ${receipt.blockNumber.toLocaleString()}. Nothing was escrowed; only gas was spent.`;
+        const failure = `The transfer failed on Minerva (block ${receipt.blockNumber.toLocaleString()}). Your MRV didn't move. Only the gas was spent.`;
         update(id, { sourceBlockNumber: Number(receipt.blockNumber), failure });
         setMessage({ tone: "bad", text: failure });
         return;
@@ -385,15 +385,15 @@ export function TransferCard({ onTracked }: { onTracked: (id: string) => void })
       setMessage({
         tone: "ok",
         text: isFast
-          ? `Lock confirmed in Minerva block ${receipt.blockNumber.toLocaleString()}. The relayer releases on ${remote.name} within about ${fastSeconds} seconds.`
-          : `Lock confirmed in Minerva block ${receipt.blockNumber.toLocaleString()}. The release on ${remote.name} follows ${LIVE_MINERVA.confirmations} confirmations.`,
+          ? `Sent. Your MRV arrives on ${remote.name} in about ${fastSeconds} seconds.`
+          : `Sent. Your MRV arrives on ${remote.name} after ${minervaConfirmations} Minerva blocks, in about ${Math.max(1, Math.round(slowSeconds / 60))} minutes.`,
       });
     } catch (error) {
       setMessage({ tone: "bad", text: error instanceof Error ? shortError(error.message) : "Minerva Wallet did not complete the transaction." });
     } finally {
       setBusy(null);
     }
-  }, [minerva, validation.ok, remote, recipient, minervaVault, amountWei, recordTransfer, update, isFast, fastSeconds, referrer]);
+  }, [minerva, validation.ok, remote, recipient, minervaVault, amountWei, recordTransfer, update, isFast, fastSeconds, referrer, slowSeconds, minervaConfirmations]);
 
   // The referral shown is the one that will be sent: none for a self-referral.
   const sender = toMinerva ? evmAddress : minerva.address;
@@ -405,7 +405,6 @@ export function TransferCard({ onTracked }: { onTracked: (id: string) => void })
   const amountLabel = `${toMrv(amountWei)} MRV`;
   const actionLabel =
     busy === "wallet" ? "Confirm in your wallet…" : busy === "mining" ? "Waiting for the transaction…" : amountWei <= 0n ? "Enter an amount" : needsApproval ? `Approve ${amountLabel}` : `Bridge ${amountLabel}`;
-  const guardianText = minervaLedger ? `${minervaLedger.threshold} of ${minervaLedger.guardians}` : `${LIVE_MINERVA.threshold} of ${LIVE_MINERVA.guardians}`;
   const destinationDry = destinationInventory !== null && destinationInventory === 0n;
 
   return (
@@ -479,7 +478,7 @@ export function TransferCard({ onTracked }: { onTracked: (id: string) => void })
                   · {toMinerva ? "Minerva Wallet" : `your ${remote.name} wallet`}
                 </>
               ) : (
-                <span className="dim">{toMinerva ? "connect Minerva Wallet to fill" : `connect a ${remote.name} wallet to fill`}</span>
+                <span className="dim">{toMinerva ? "connect Minerva Wallet" : `connect a ${remote.name} wallet`}</span>
               )}
             </span>
           ) : (
@@ -504,7 +503,7 @@ export function TransferCard({ onTracked }: { onTracked: (id: string) => void })
         ) : null}
         {destinationDry ? (
           <p className="br-note warn" style={{ marginTop: 0 }}>
-            The {destinationName} vault holds no liquidity yet. Transfers in this direction wait until it is funded; a lock that expires is refunded from escrow.
+            The bridge has no MRV on {destinationName} yet, so transfers this way have to wait. If one expires, you get it back.
           </p>
         ) : null}
       </div>
@@ -513,34 +512,30 @@ export function TransferCard({ onTracked }: { onTracked: (id: string) => void })
         <dt>Fee</dt>
         <dd className="mono">
           {amountWei > 0n ? `${toMrv(feeWei)} MRV ` : ""}
-          <span className="dim">({(feeBps / 100).toFixed(2)}%)</span>
+          <span className="dim">{feeBps / 100}%</span>
         </dd>
         <dt>Time to receive</dt>
         <dd>
           {isFast || (fastLaneOpen && amountWei === 0n) ? (
             <>
-              about {fastSeconds} s <span className="dim bx-quote-extra">· instant lane up to {toMrv(fastMaxWei, 0)} MRV</span>
+              about {fastSeconds} s <span className="dim bx-quote-extra">· instant up to {toMrv(fastMaxWei, 0)} MRV</span>
             </>
           ) : (
             <>
-              about {Math.max(1, Math.round(slowSeconds / 60))} min <span className="dim bx-quote-extra">{toMinerva ? "· rollup finality" : `· ${minervaConfirmations} Minerva blocks`}</span>
+              about {Math.max(1, Math.round(slowSeconds / 60))} min <span className="dim bx-quote-extra">{toMinerva ? `· once ${remote.name} finalizes` : `· ${minervaConfirmations} Minerva blocks`}</span>
             </>
           )}
         </dd>
-        <dt>Route</dt>
-        <dd>
-          escrow → {guardianText} guardians → vault
-        </dd>
         <dt>Limits</dt>
         <dd className="mono dim">
-          {toMrv(minWei)} – {toMrv(maxWei, 0)} after fee · {toMrv(minervaLedger?.dailyCap ?? BigInt(LIVE_MINERVA.dailyTransferCapWei), 0)} per day
+          {toMrv(minWei)} to {toMrv(maxWei, 0)} after fee · {toMrv(minervaLedger?.dailyCap ?? BigInt(LIVE_MINERVA.dailyTransferCapWei), 0)} a day
         </dd>
       </dl>
 
       {validation.msg ? <p className="br-note warn">{validation.msg}</p> : null}
       {activeReferrer ? (
         <p className="br-note">
-          Referred by <span className="mono">{truncate(activeReferrer, 6, 4)}</span>. Your fee is the same; the bridge pays the referrer from its own share.{" "}
+          Referred by <span className="mono">{truncate(activeReferrer, 6, 4)}</span>. It costs you nothing extra.{" "}
           <button type="button" className="br-link" onClick={clearReferral}>
             Remove
           </button>
@@ -579,12 +574,7 @@ export function TransferCard({ onTracked }: { onTracked: (id: string) => void })
         </button>
       )}
       <p className="bx-hint">
-        {toMinerva
-          ? needsApproval
-            ? "Two wallet confirmations: approve, then deposit. The release on Minerva needs nothing from you."
-            : "One wallet confirmation. The release on Minerva needs nothing from you."
-          : "Signed in Minerva Wallet with a post-quantum key. The release needs nothing more from you."}
-        {" "}If a transfer cannot complete, the escrow is refunded after guardians attest the cancellation, never on a timer.
+        {toMinerva && needsApproval ? "You confirm twice: approve, then deposit." : "You confirm once."} Your MRV arrives by itself. If a transfer fails, you get it back.
       </p>
     </section>
   );
@@ -595,11 +585,11 @@ const REVERT_TEXT: Record<string, string> = {
   DepositsPaused: "deposits are paused right now.",
   LocksPaused: "locks are paused right now.",
   MaxSingleTransferExceeded: "the amount is above the per-transfer maximum.",
-  DailyTransferCapExceeded: "today's transfer cap is used up; try again tomorrow.",
+  DailyTransferCapExceeded: "today's limit is used up. Try again tomorrow.",
   InvalidRecipient: "the recipient address is empty.",
-  InvalidDeadline: "the deadline is already in the past; check your device clock.",
-  TransferFailed: "the token transfer failed; check the allowance and balance.",
-  ERC20InsufficientAllowance: "the approved allowance is below the amount; approve again.",
+  InvalidDeadline: "the deadline is in the past. Check your device clock.",
+  TransferFailed: "the token transfer failed. Check your balance and approval.",
+  ERC20InsufficientAllowance: "the approval is lower than the amount. Approve again.",
   ERC20InsufficientBalance: "the wallet holds less MRV than the amount.",
 };
 

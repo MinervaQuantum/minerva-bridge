@@ -38,7 +38,7 @@ export function TransfersView() {
         <div className="br-intro">
           <p className="br-eyebrow">Transfers</p>
           <h1 className="br-h1">Where your MRV is right now</h1>
-          <p className="br-lede">Transfers made from this browser, with the relayer&apos;s view of each one. A tracking link opens the same view on another device.</p>
+          <p className="br-lede">Transfers you started in this browser. Share a tracking link to follow one on another device.</p>
         </div>
         {selected ? <TransferTracker transfer={selected} live={live} /> : <EmptyTracker />}
         <TransfersTable transfers={transfers} selectedId={selectedId} onSelect={setSelectedId} />

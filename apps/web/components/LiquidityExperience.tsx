@@ -187,11 +187,11 @@ export function LiquidityExperience() {
   }, [withdrawWei, positionValue, shares, totalShares, lpInventory]);
   const lpUncommitted = lpInventory !== undefined && available !== undefined ? (available < lpInventory ? available : lpInventory) : undefined;
   const withdrawProblem = useMemo(() => {
-    if (withdrawalsPaused) return "Withdrawals are paused on the vault.";
+    if (withdrawalsPaused) return "Withdrawals are paused right now.";
     if (!withdrawInput) return null;
     if (withdrawWei === 0n || withdrawShares === 0n) return "Enter an amount of MRV.";
     if (withdrawWei > positionValue + 1n) return `Your position is worth ${toMrv(positionValue)} MRV.`;
-    if (lpUncommitted !== undefined && withdrawWei > lpUncommitted) return `Only ${toMrv(lpUncommitted)} MRV of LP money is free right now; the rest is paying transfers in progress.`;
+    if (lpUncommitted !== undefined && withdrawWei > lpUncommitted) return `Only ${toMrv(lpUncommitted)} MRV can be withdrawn right now. The rest is paying out transfers.`;
     return null;
   }, [withdrawalsPaused, withdrawInput, withdrawWei, withdrawShares, positionValue, lpUncommitted]);
 
@@ -232,13 +232,13 @@ export function LiquidityExperience() {
     void run(
       "withdraw",
       [() => writeContractAsync({ address: vault, abi: lpVaultAbi, functionName: "requestWithdraw", args: [withdrawShares], chainId: remote.chainId })],
-      `Withdrawal requested. You can collect it in ${countdown(cooldown)}.`,
+      `Done. Your MRV is ready to collect in ${countdown(cooldown)}.`,
     ).then((ok) => ok && setWithdrawInput(""));
   };
   const complete = (id: bigint) =>
-    void run("complete", [() => writeContractAsync({ address: vault, abi: lpVaultAbi, functionName: "completeWithdraw", args: [id], chainId: remote.chainId })], "Withdrawal collected.");
+    void run("complete", [() => writeContractAsync({ address: vault, abi: lpVaultAbi, functionName: "completeWithdraw", args: [id], chainId: remote.chainId })], "Collected. The MRV is in your wallet.");
   const cancel = (id: bigint) =>
-    void run("cancel", [() => writeContractAsync({ address: vault, abi: lpVaultAbi, functionName: "cancelWithdraw", args: [id], chainId: remote.chainId })], "Withdrawal cancelled; the MRV is back in the vault at today's share value.");
+    void run("cancel", [() => writeContractAsync({ address: vault, abi: lpVaultAbi, functionName: "cancelWithdraw", args: [id], chainId: remote.chainId })], "Cancelled. Your shares are back.");
 
   const walletGate = (ready: React.ReactNode) => (
     <ConnectButton.Custom>
@@ -270,17 +270,23 @@ export function LiquidityExperience() {
       <TopNav />
       <main className="br-wrap br-main">
         <div className="br-intro">
-          <p className="br-eyebrow">Liquidity · {remote.name}</p>
-          <h1 className="br-h1">Provide liquidity to the bridge</h1>
+          <p className="br-eyebrow">Liquidity</p>
+          <h1 className="br-h1">Earn from the bridge</h1>
           <p className="br-lede">
-            Deposit ERC-20 MRV into the bridge vault on {remote.name}. Transfers from Minerva are paid out of this vault
-            {LP_FEE_SHARE ? <>, and {pct(LP_FEE_SHARE.bps)} of every bridge fee is added to it for the people who supply it</> : null}.
+            {LP_FEE_SHARE ? (
+              <>
+                Add MRV to the bridge on {remote.name} and earn {LP_FEE_SHARE.bps === 5000 ? "half" : pct(LP_FEE_SHARE.bps)} of every fee it charges, paid
+                weekly.
+              </>
+            ) : (
+              <>Add MRV to the bridge on {remote.name}. Transfers from Minerva are paid out of it.</>
+            )}
           </p>
         </div>
 
         <section className="lq-stats" aria-label="Vault, read from the chain">
           <div className="lq-stat">
-            <span className="lq-k">LP money in the vault</span>
+            <span className="lq-k">Pool size</span>
             <span className="lq-v">{lpInventory !== undefined ? `${toMrv(lpInventory, 2)} MRV` : "—"}</span>
           </div>
           <div className="lq-stat">
@@ -288,11 +294,11 @@ export function LiquidityExperience() {
             <span className="lq-v">{toMrv(sharePrice, 6)} MRV</span>
           </div>
           <div className="lq-stat">
-            <span className="lq-k">Fees paid to LPs</span>
+            <span className="lq-k">Paid to LPs</span>
             <span className="lq-v">{paidToLps !== null ? `${toMrv(paidToLps, 4)} MRV` : "—"}</span>
           </div>
           <div className="lq-stat">
-            <span className="lq-k">Free to pay transfers</span>
+            <span className="lq-k">Available now</span>
             <span className="lq-v">{available !== undefined ? `${toMrv(available, 2)} MRV` : "—"}</span>
           </div>
         </section>
@@ -326,8 +332,8 @@ export function LiquidityExperience() {
               <dd className="mono">{depositWei > 0n ? `${toMrv(depositShares, 4)} shares` : "—"}</dd>
               <dt>Minimum</dt>
               <dd className="mono">{toMrv(minDeposit)} MRV</dd>
-              <dt>To leave</dt>
-              <dd>Request, then collect after {countdown(cooldown)}</dd>
+              <dt>Withdrawing</dt>
+              <dd>Ready {countdown(cooldown)} after you ask</dd>
             </dl>
             {depositProblem ? <p className="br-note warn">{depositProblem}</p> : null}
             {walletGate(
@@ -335,13 +341,13 @@ export function LiquidityExperience() {
                 {busy === "deposit" ? "Confirm in your wallet…" : allowance < depositWei ? "Approve and deposit" : "Deposit"}
               </button>,
             )}
-            {depositWei > 0n && address ? <p className="bx-hint">{allowance < depositWei ? "Two confirmations: approve, then deposit." : "One confirmation."}</p> : null}
+            {depositWei > 0n && address ? <p className="bx-hint">{allowance < depositWei ? "You confirm twice: approve, then deposit." : "You confirm once."}</p> : null}
           </section>
 
           <section className="bx-card lq-card" aria-labelledby="lq-position">
             <h2 id="lq-position" className="lq-h">Your position</h2>
             {!address ? (
-              <p className="dim">Connect the wallet you deposit from to see its shares and withdrawals.</p>
+              <p className="dim">Connect your wallet to see your shares.</p>
             ) : (
               <>
                 <dl className="lq-rows">
@@ -415,20 +421,19 @@ export function LiquidityExperience() {
 
         {LP_FEE_SHARE ? (
           <section className="bx-card lq-card" aria-labelledby="lq-fees">
-            <h2 id="lq-fees" className="lq-h">How LPs are paid</h2>
+            <h2 id="lq-fees" className="lq-h">How you earn</h2>
             <p>
-              {pct(LP_FEE_SHARE.bps)} of every bridge fee, in both directions, goes to liquidity providers. Once a week the payer{" "}
+              {LP_FEE_SHARE.bps === 5000 ? "Half" : pct(LP_FEE_SHARE.bps)} of every bridge fee goes to LPs. Each Thursday it&apos;s added to the pool, so every share is
+              worth more. Earnings follow bridge volume, so there&apos;s no fixed rate.
+            </p>
+            <p className="dim">
+              Paid by{" "}
               <a className="mono" href={`${explorer}/address/${LP_FEE_SHARE.payer}`} target="_blank" rel="noreferrer noopener">
                 {truncate(LP_FEE_SHARE.payer, 6, 4)}
-              </a>{" "}
-              adds that MRV to the vault&apos;s LP money with <span className="mono">replenish</span>. No new shares are created, so every
-              share is worth more. Fees count from transfers started since{" "}
-              {new Date(LP_FEE_SHARE.countsFrom).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" })}. A week
-              with no LPs in the vault rolls its share into the next week. There is no promised rate: what LPs earn is what users pay in fees.
+              </a>
+              .
             </p>
-            {!LP_FEE_SHARE.live ? (
-              <p className="br-note warn">The weekly payout is not running yet. Fees from the date above are counted and are paid out with the first payout.</p>
-            ) : null}
+            {!LP_FEE_SHARE.live ? <p className="br-note warn">Payouts haven&apos;t started yet. Fees are being counted.</p> : null}
             {payouts && payouts.length ? (
               <ul className="lq-requests" aria-label="Fee payouts to LPs">
                 {payouts.map((p) => (
@@ -455,11 +460,11 @@ export function LiquidityExperience() {
                 {truncate(vault, 8, 6)}
               </a>
             </dd>
-            <dt>Protocol money in the vault</dt>
+            <dt>Bridge&apos;s own MRV</dt>
             <dd className="mono">{protocolInventory !== undefined ? `${toMrv(protocolInventory, 2)} MRV` : "—"}</dd>
-            <dt>Reserved for transfers in progress</dt>
+            <dt>Held for transfers in progress</dt>
             <dd className="mono">{reserved !== undefined ? `${toMrv(reserved, 2)} MRV` : "—"}</dd>
-            <dt>Queued withdrawals</dt>
+            <dt>Waiting to be withdrawn</dt>
             <dd className="mono">{queued !== undefined ? `${toMrv(queued, 2)} MRV` : "—"}</dd>
           </dl>
         </section>

@@ -25,7 +25,7 @@ assert.match(html.admin, /Attest cancellation/);
 
 // /liquidity (components/LiquidityExperience.tsx) needs wallet providers to render; guard its copy instead.
 const liquidity = fs.readFileSync(new URL("../components/LiquidityExperience.tsx", import.meta.url), "utf8");
-assert.match(liquidity, /There is no promised rate/);
+assert.match(liquidity, /no fixed rate/);
 assert.ok(!/\bAPY\b|\bAPR\b|\bstak(e|ing)\b/i.test(liquidity.replace(/\/\/.*$/gm, "")), "the liquidity page must not promise a rate or call deposits staking");
 
 // The stats and referral pages make the same promise: no rate, no staking.
@@ -34,8 +34,8 @@ for (const file of ["StatsExperience.tsx", "ReferExperience.tsx"]) {
   assert.ok(!/\bAPY\b|\bAPR\b|\byield\b|\bstak(e|ing)\b/i.test(source), `${file} must not promise a rate or talk about staking`);
 }
 const refer = fs.readFileSync(new URL("../components/ReferExperience.tsx", import.meta.url), "utf8");
-assert.match(refer, /Their fee stays the same/);
-assert.match(refer, /There is no fixed rate/);
+assert.match(refer, /It costs them nothing extra/);
+assert.match(refer, /no fixed rate/);
 
 // The referral code the page appends is the one the payout service parses (services/lp-fee-share/src/referral.ts).
 const REF = "0x1111111111111111111111111111111111111111";

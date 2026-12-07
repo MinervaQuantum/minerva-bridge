@@ -1,5 +1,7 @@
 "use client";
 
+import Link from "next/link";
+
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { TopNav } from "@/components/TopNav";
 import { TransferCard } from "@/components/TransferCard";
@@ -67,8 +69,8 @@ export function BridgeExperience() {
                 <circle cx="9" cy="9" r="7" fill="none" stroke="var(--ok)" strokeWidth="1.5" />
                 <path d="M5.5 9 L8 11.5 L12.5 6.5" fill="none" stroke="var(--ok)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
-              <strong>No wrapped token</strong>
-              <span>Paid from inventory the destination vault already holds.</span>
+              <strong>Real MRV on both chains</strong>
+              <span>Paid from MRV the bridge already holds.</span>
             </li>
             <li>
               <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
@@ -77,16 +79,16 @@ export function BridgeExperience() {
               <strong>
                 {LIVE_MINERVA.threshold} of {LIVE_MINERVA.guardians} guardians
               </strong>
-              <span>{IS_MAINNET ? "ML-DSA-65 signatures on Minerva; a relayer alone moves nothing." : "Two signatures per release; a relayer alone moves nothing."}</span>
+              <span>Every payout needs their signatures.</span>
             </li>
             <li>
               <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
                 <rect x="3" y="3" width="12" height="12" rx="2" fill="none" stroke="var(--warn)" strokeWidth="1.5" />
                 <path d="M6 9 H12 M6 6.5 H12 M6 11.5 H9.5" fill="none" stroke="var(--warn)" strokeWidth="1.5" strokeLinecap="round" />
               </svg>
-              <strong>Ledger on-chain</strong>
+              <strong>Balances on-chain</strong>
               <span>
-                <a href="/status">Inventory and escrow</a>, every block.
+                Anyone can <Link href="/status">check them</Link>.
               </span>
             </li>
           </ul>
@@ -95,8 +97,8 @@ export function BridgeExperience() {
 
           <p className="bx-fine">
             {IS_MAINNET
-              ? `${LIVE_MINERVA.name} to ${LIVE_REMOTE.name} opens when the ${LIVE_REMOTE.name} vault holds liquidity. Unaudited contracts; use amounts you can afford to lose.`
-              : "Test tokens only. Both vaults hold test MRV with no value."}
+              ? "The contracts haven't been audited yet. Only bridge what you can afford to lose."
+              : "Testnet. The MRV here has no value."}
           </p>
         </div>
       </main>
@@ -110,7 +112,7 @@ export function BridgeExperience() {
           </a>
           {IS_MAINNET ? "" : " is not connected to this testnet bridge"}
         </span>
-        <a href="/status">Relayer status</a>
+        <Link href="/status">Bridge status</Link>
         <a href="https://minervachain.org/bridge/">How it works</a>
         <a href="https://minervachain.org/docs/bridge-security-assumptions/">Security assumptions</a>
       </footer>

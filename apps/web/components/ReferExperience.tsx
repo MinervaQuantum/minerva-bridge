@@ -44,20 +44,19 @@ export function ReferExperience() {
       <TopNav />
       <main className="br-wrap br-main">
         <div className="br-intro">
-          <p className="br-eyebrow">Referrals · paid on {remote.name}</p>
+          <p className="br-eyebrow">Referrals</p>
           <h1 className="br-h1">Share the bridge, earn part of the fee</h1>
           <p className="br-lede">
-            Send people your link. For every transfer they make through it, in either direction, you receive {pct} % of the bridge fee, paid weekly in MRV
-            on {remote.name}. Their fee stays the same: your share comes from the bridge&apos;s own funds.
+            Get {pct}% of the fee on every transfer made through your link, paid weekly in MRV. It costs them nothing extra.
           </p>
         </div>
 
-        {!REFERRAL_SHARE ? <p className="br-note warn">Referrals are only paid on the mainnet bridge.</p> : null}
+        {!REFERRAL_SHARE ? <p className="br-note warn">Referrals are mainnet only.</p> : null}
 
         <div className="lq-grid">
           <section className="bx-card lq-card" aria-labelledby="rf-link">
             <h2 id="rf-link" className="lq-h">Your link</h2>
-            <p>Payouts go to this address on {remote.name}. Use one you control there, such as your MetaMask address. A Minerva account address will not work.</p>
+            <p>We pay this address on {remote.name}, so use one you control there, like your MetaMask address. Minerva addresses won&apos;t work.</p>
             <label className="rf-label" htmlFor="rf-address">
               Your {remote.name} address
             </label>
@@ -70,12 +69,12 @@ export function ReferExperience() {
               value={typed}
               onChange={(e) => setTyped(e.target.value)}
             />
-            {typed && !valid ? <p className="br-note warn">That is not an address: 0x followed by 40 hex characters.</p> : null}
+            {typed && !valid ? <p className="br-note warn">That doesn&apos;t look like an address.</p> : null}
             {!connected ? (
               <ConnectButton.Custom>
                 {({ openConnectModal }) => (
                   <button type="button" className="br-link" onClick={openConnectModal}>
-                    Or connect a wallet to fill it in
+                    Or connect your wallet
                   </button>
                 )}
               </ConnectButton.Custom>
@@ -93,17 +92,17 @@ export function ReferExperience() {
           <section className="bx-card lq-card" aria-labelledby="rf-earned">
             <h2 id="rf-earned" className="lq-h">Your referrals</h2>
             {!address ? (
-              <p className="dim">Enter your address to see what your link has earned.</p>
+              <p className="dim">Add your address to see what you&apos;ve earned.</p>
             ) : me ? (
               <>
                 <dl className="lq-rows">
                   <dt>Referred transfers</dt>
                   <dd className="mono">{me.referredTransfers}</dd>
-                  <dt>MRV they bridged</dt>
+                  <dt>MRV bridged</dt>
                   <dd className="mono">{toMrv(me.volumeWei, 2)} MRV</dd>
                   <dt>Paid to you</dt>
                   <dd className="mono">{toMrv(me.paidWei, 4)} MRV</dd>
-                  <dt>Waiting for the next payout</dt>
+                  <dt>Next payout</dt>
                   <dd className="mono">{toMrv(me.owedWei, 4)} MRV</dd>
                 </dl>
                 {me.payouts.length ? (
@@ -124,7 +123,7 @@ export function ReferExperience() {
                 ) : null}
               </>
             ) : error ? (
-              <p className="br-note warn">The stats service did not answer: {error}</p>
+              <p className="br-note warn">Can&apos;t load your earnings right now. Try again in a minute.</p>
             ) : (
               <p className="dim">Loading…</p>
             )}
@@ -134,15 +133,15 @@ export function ReferExperience() {
         <section className="bx-card lq-card" aria-labelledby="rf-how">
           <h2 id="rf-how" className="lq-h">How it works</h2>
           <ul className="rf-list">
-            <li>Someone opens your link. Their browser remembers it for 60 days; the latest link they opened is the one that counts.</li>
-            <li>When they start a transfer, the bridge page adds your address to the end of their deposit transaction, so the referral is recorded on-chain. They see it above the button and can remove it.</li>
+            <li>Someone opens your link. It stays active in their browser for 60 days.</li>
+            <li>When they bridge, your address is added to their transaction, so the referral is on-chain. They can see it and remove it.</li>
             <li>
-              Every Thursday at 00:00 UTC you are paid {pct} % of the fees of their completed transfers since the last payout. Amounts under{" "}
-              {REFERRAL_SHARE ? toMrv(REFERRAL_SHARE.minPayoutWei, 2) : "0.1"} MRV wait until they add up.
+              Every Thursday you get {pct}% of the fees from their transfers. Under {REFERRAL_SHARE ? toMrv(REFERRAL_SHARE.minPayoutWei, 2) : "0.1"} MRV rolls over to
+              the next week.
             </li>
-            <li>Transfers you send yourself, or send to your own address, do not count.</li>
+            <li>Your own transfers don&apos;t count.</li>
             <li>
-              There is no fixed rate: what you earn depends on how much the people you refer bridge. See the totals on the <Link href="/stats">stats page</Link>.
+              There&apos;s no fixed rate. You earn more when the people you refer bridge more. Totals are on the <Link href="/stats">stats page</Link>.
             </li>
           </ul>
         </section>
@@ -150,9 +149,9 @@ export function ReferExperience() {
         <section className="bx-card lq-card" aria-labelledby="rf-dev">
           <h2 id="rf-dev" className="lq-h">For wallets and apps</h2>
           <p>
-            If your app sends bridge transactions itself, append these 24 bytes to the call data of <span className="mono">bridgeToMinerva</span> or{" "}
-            <span className="mono">lockNativeMRVTo</span>: your 20-byte address followed by the tag <span className="mono">6d727672</span>. The contracts ignore
-            them; the payout service reads them.
+            Building your own bridge flow? Append your 20-byte address and the tag <span className="mono">6d727672</span> to the call data of{" "}
+            <span className="mono">bridgeToMinerva</span> or <span className="mono">lockNativeMRVTo</span>. The contracts ignore the extra bytes, and the payout
+            service reads them.
           </p>
           {address ? <p className="mono rf-linktext">{referralSuffix(address)}</p> : null}
         </section>
